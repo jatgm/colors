@@ -590,3 +590,110 @@ class TestHardwareSynchronization(unittest.TestCase):
         for p in hud.spectrum_peaks:
             self.assertFalse(math.isnan(p))
             self.assertFalse(math.isinf(p))
+
+    def test_mouse_lighting_engine_flash_id_burst_retrigger_and_contrast_alternation(self):
+        """Verify MouseLightingEngine re-triggers on burst flash_id updates and alternates dual contrast colors."""
+        from razer_chroma import MouseLightingEngine
+        import config
+        mouse_eng = MouseLightingEngine()
+
+        # Beat 1 (flash_id=1): kick triggers 255 flash
+        vis_b1 = {"mode": config.MODE_ALBUM_ART, "flash_id": 1}
+        col1 = mouse_eng.generate_color(
+            0.016, (255, 0, 128), (0, 240, 255), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis_b1
+        )
+        self.assertEqual(max(col1), 255)
+        self.assertIn(col1, [(255, 0, 128), (0, 240, 255)])
+
+        # Burst off-phase (strobe_cut=True, both black) cuts sharply to black
+        col_chop = mouse_eng.generate_color(
+            0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={"is_kick": False}, vis_state=vis_b1
+        )
+        self.assertEqual(col_chop, (0, 0, 0))
+
+        # Burst micro-flash #2 (flash_id=2, is_kick=False) re-triggers 255 flash and alternates color
+        vis_b2 = {"mode": config.MODE_ALBUM_ART, "flash_id": 2}
+        col2 = mouse_eng.generate_color(
+            0.016, (255, 0, 128), (0, 240, 255), strobe_cut=True, audio_state={"is_kick": False}, vis_state=vis_b2
+        )
+        self.assertEqual(max(col2), 255)
+        self.assertIn(col2, [(255, 0, 128), (0, 240, 255)])
+        self.assertNotEqual(col2, col1)
+
+    def test_mouse_lighting_engine_hihat_uses_vivid_color_when_available(self):
+        """Verify hi-hat pulse uses vivid scaled active color rather than washed-out white."""
+        from razer_chroma import MouseLightingEngine
+        import config
+        mouse_eng = MouseLightingEngine()
+        vis_art = {"mode": config.MODE_ALBUM_ART, "palette_colors": [(255, 20, 140)]}
+        col_hi = mouse_eng.generate_color(
+            0.016, (255, 20, 140), (255, 20, 140), strobe_cut=True, audio_state={"is_hihat": True}, vis_state=vis_art
+        )
+        self.assertEqual(col_hi, (255, 20, 140))
+
+    def test_mouse_worker_decoupled_from_slow_keyboard_and_latches_165hz_beats(self):
+        """Verify dedicated mouse worker catches single-frame 165Hz beats despite slow keyboard HID and auto-cuts to black."""
+        import time
+        from types import SimpleNamespace
+
+        # Construct manager without opening physical USB handles
+        with patch.object(RazerChromaManager, "refresh_devices", return_value=None):
+            mgr = RazerChromaManager()
+
+        try:
+            mouse_writes = []
+            kbd_writes = []
+
+            class DummyHid:
+                def HidD_SetFeature(self, handle, cbuf, length):
+                    raw = bytes(cbuf)
+                    if handle == 101:
+                        # Record RGB bytes from 0x0F, 0x02, 0x09 report (offset 15..17 in 91-byte buffer)
+                        mouse_writes.append((time.perf_counter(), raw[7], raw[8], (raw[15], raw[16], raw[17])))
+                    elif handle == 202:
+                        time.sleep(0.035)  # Simulate slow 35ms keyboard matrix HID transfer
+                        kbd_writes.append(time.perf_counter())
+                    return 1
+
+            mgr.hid = DummyHid()
+            mgr.kernel32 = None
+            mgr.devices = [
+                RazerDevice("Mock Viper", "mouse", "mock://mouse", 0x0078, 101),
+                RazerDevice("Mock Ornata", "keyboard", "mock://kbd", 0x025D, 202),
+            ]
+            mgr.device_count = 2
+
+            vis = SimpleNamespace(
+                kick_intensity=1.0,
+                snare_intensity=0.0,
+                last_eff_intensity_0=1.0,
+                decay_rate=16.0,
+                palette_colors=[(0, 240, 255)],
+                solid_color_active=False,
+                solid_color=(255, 0, 0),
+                overdrive_mode=False,
+                safe_mode=False,
+                mode="colors2.0",
+                peripheral_flash_id=10,
+                burst_remaining=0,
+                burst_is_on=True,
+            )
+
+            # Frame 0: single-frame kick=True, immediately followed 3ms later by frame 1 kick=False (165Hz)
+            mgr.set_colors((0, 240, 255), (0, 240, 255), strobe_cut=True, audio_state={"is_kick": True}, visualizer=vis)
+            time.sleep(0.003)
+            vis.kick_intensity = 0.85
+            mgr.set_colors((0, 240, 255), (0, 240, 255), strobe_cut=True, audio_state={"is_kick": False}, visualizer=vis)
+
+            # Wait briefly for mouse worker (must fire well before 35ms keyboard stall completes)
+            time.sleep(0.025)
+            flash_pkts = [w for w in mouse_writes if w[3] == (0, 240, 255)]
+            self.assertTrue(len(flash_pkts) >= 1, f"Expected mouse flash packet, got {mouse_writes}")
+
+            # Wait > 90ms with NO new set_colors calls; mouse worker must auto-expire flash and cut to (0, 0, 0)
+            time.sleep(0.110)
+            self.assertEqual(mouse_writes[-1][3], (0, 0, 0), f"Expected blackout cut after 80ms flash, got {mouse_writes}")
+            self.assertGreaterEqual(mgr.mouse_packet_count, 2)
+        finally:
+            mgr.devices = []
+            mgr.stop()

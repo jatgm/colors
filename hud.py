@@ -190,7 +190,7 @@ class HUD:
     def _build_layout(self):
         """Build sleek, redesigned modern cyber-studio HUD layout with dropdown selectors and modular pods."""
         mon = self.active_mon_rect
-        panel_w = min(1040, mon.width - 32)
+        panel_w = min(1320, mon.width - 32)
         panel_h = 282
         panel_x = mon.x + (mon.width - panel_w) // 2
         panel_y = mon.y + mon.height - panel_h - 14
@@ -201,10 +201,10 @@ class HUD:
         avail_w = panel_w - 2 * pad_x
 
         # Top Right: Now Playing Native Album Cover Artwork Card
-        card_w = min(220, max(180, (panel_w - 60) // 4))
-        card_h = 38
+        card_w = min(250, max(195, (panel_w - 60) // 4))
+        card_h = 40
         card_x = panel_x + panel_w - card_w - 18
-        card_y = panel_y + 6
+        card_y = panel_y + 3
         self.card_album_art = pygame.Rect(card_x, card_y, card_w, card_h)
 
         # Waveform Song Progress Bar Deck (height 80px for rich dynamic response)
@@ -217,33 +217,33 @@ class HUD:
         # Middle: 3 Sliders Side-by-Side in 1 sleek row
         gap_sliders = 14
         col_w = (avail_w - 2 * gap_sliders) // 3
-        s_y = panel_y + 132
+        s_y = panel_y + 131
 
         # Slider 1: SENS
-        lbl_w1 = 34
-        val_w1 = 48
+        lbl_w1 = 36
+        val_w1 = 46
         bar_w1 = max(40, col_w - lbl_w1 - val_w1 - 8)
         self.slider_sens_rect = pygame.Rect(panel_x + pad_x + lbl_w1 + 4, s_y + 3, bar_w1, 10)
 
         # Slider 2: GAIN
         col2_x = panel_x + pad_x + col_w + gap_sliders
-        lbl_w2 = 34
-        val_w2 = 48
+        lbl_w2 = 36
+        val_w2 = 46
         bar_w2 = max(40, col_w - lbl_w2 - val_w2 - 8)
         self.slider_gain_rect = pygame.Rect(col2_x + lbl_w2 + 4, s_y + 3, bar_w2, 10)
 
         # Slider 3: DECAY
         col3_x = col2_x + col_w + gap_sliders
-        lbl_w3 = 40
-        val_w3 = 42
+        lbl_w3 = 44
+        val_w3 = 40
         bar_w3 = max(40, col_w - lbl_w3 - val_w3 - 8)
         self.slider_decay_rect = pygame.Rect(col3_x + lbl_w3 + 4, s_y + 3, bar_w3, 10)
 
         # Interactive Dropdown Selectors Bar (6 Dropdowns: Mode, Palette, Device, Style, DualFX, Displays)
         drop_gap = 6
         drop_w = (avail_w - 5 * drop_gap) // 6
-        drop_h = 28
-        drop_y = panel_y + 154
+        drop_h = 30
+        drop_y = panel_y + 150
 
         self.btn_mode = pygame.Rect(panel_x + pad_x, drop_y, drop_w, drop_h)
         self.btn_palette = pygame.Rect(panel_x + pad_x + (drop_w + drop_gap), drop_y, drop_w, drop_h)
@@ -253,16 +253,16 @@ class HUD:
         self.btn_displays = pygame.Rect(panel_x + pad_x + (drop_w + drop_gap) * 5, drop_y, drop_w, drop_h)
 
         # Solid Color Lighting Control Deck & Swatches Bar
-        solid_y = panel_y + 188
+        solid_y = panel_y + 185
         solid_h = 22
-        btn_solid_w = 124
+        btn_solid_w = 132
         self.btn_solid_toggle = pygame.Rect(panel_x + pad_x, solid_y, btn_solid_w, solid_h)
 
-        name_badge_w = 72
+        name_badge_w = min(110, max(78, avail_w // 10))
         swatches_avail_w = avail_w - btn_solid_w - name_badge_w - 18
         num_swatches = len(SOLID_COLORS)
         swatch_gap = 3
-        swatch_w = max(14, min(34, (swatches_avail_w - (num_swatches - 1) * swatch_gap) // num_swatches))
+        swatch_w = max(14, min(38, (swatches_avail_w - (num_swatches - 1) * swatch_gap) // num_swatches))
         swatch_h = 18
         swatch_y = solid_y + 2
         swatch_start_x = panel_x + pad_x + btn_solid_w + 10
@@ -277,10 +277,10 @@ class HUD:
         self.solid_name_rect = pygame.Rect(badge_x, solid_y, name_badge_w, solid_h)
 
         # Quick Toggles & Hardware Pods (8 Buttons: 4 Engine Toggles + 4 Hardware Toggles)
-        btn_h = 24
-        gap_tog = 5
+        btn_h = 26
+        gap_tog = 6
         bw_tog = (avail_w - 7 * gap_tog) // 8
-        by_tog = panel_y + 216
+        by_tog = panel_y + 215
 
         self.btn_overdrive = pygame.Rect(panel_x + pad_x, by_tog, bw_tog, btn_h)
         self.btn_engine = pygame.Rect(panel_x + pad_x + (bw_tog + gap_tog), by_tog, bw_tog, btn_h)
@@ -295,29 +295,29 @@ class HUD:
     def _get_warning_dialog_layout(self):
         """Unified hitbox and layout geometry for the photosensitivity safety modal."""
         mon = self.active_mon_rect
-        dialog_w = min(640, mon.width - 40)
-        dialog_h = 300
+        dialog_w = min(720, mon.width - 40)
+        dialog_h = 304
         dx = mon.x + (mon.width - dialog_w) // 2
         dy = mon.y + (mon.height - dialog_h) // 2
         dialog_rect = pygame.Rect(dx, dy, dialog_w, dialog_h)
 
-        btn_w1 = min(270, (dialog_w - 70) // 2)
-        btn_w2 = min(290, dialog_w - 70 - btn_w1)
-        btn_start = pygame.Rect(dx + 30, dy + 225, btn_w1, 48)
-        btn_safe = pygame.Rect(dx + 30 + btn_w1 + 10, dy + 225, btn_w2, 48)
+        btn_w1 = min(295, (dialog_w - 70) // 2)
+        btn_w2 = min(315, dialog_w - 70 - btn_w1)
+        btn_start = pygame.Rect(dx + 30, dy + 228, btn_w1, 48)
+        btn_safe = pygame.Rect(dx + 30 + btn_w1 + 10, dy + 228, btn_w2, 48)
 
         return dialog_rect, btn_start, btn_safe
 
     def _get_sync_modal_layout(self):
         """Unified hitbox and layout geometry for multi-system Bluetooth & network sync modal."""
         mon = self.active_mon_rect
-        modal_w = min(680, mon.width - 40)
+        modal_w = min(720, mon.width - 40)
         modal_h = 440
         mx = mon.x + (mon.width - modal_w) // 2
         my = mon.y + (mon.height - modal_h) // 2
         modal_rect = pygame.Rect(mx, my, modal_w, modal_h)
 
-        btn_close = pygame.Rect(mx + modal_w - 95, my + 15, 80, 28)
+        btn_close = pygame.Rect(mx + modal_w - 102, my + 14, 88, 28)
 
         tab_w = (modal_w - 60) // 3
         tab_y = my + 60
@@ -328,11 +328,11 @@ class HUD:
         content_box = pygame.Rect(mx + 20, my + 105, modal_w - 40, 315)
         action_y = content_box.y + content_box.height - 48
 
-        btn_rescan = pygame.Rect(content_box.x + 20, action_y, 120, 32)
-        btn_manual = pygame.Rect(content_box.x + 150, action_y, 190, 32)
-        inp_rect = pygame.Rect(content_box.x + 150, action_y, 280, 32)
-        btn_submit = pygame.Rect(content_box.x + 440, action_y, 100, 32)
-        btn_disc = pygame.Rect(content_box.x + content_box.width - 140, action_y, 120, 32)
+        btn_rescan = pygame.Rect(content_box.x + 20, action_y, 136, 32)
+        btn_manual = pygame.Rect(content_box.x + 168, action_y, 224, 32)
+        inp_rect = pygame.Rect(content_box.x + 168, action_y, 290, 32)
+        btn_submit = pygame.Rect(content_box.x + 468, action_y, 108, 32)
+        btn_disc = pygame.Rect(content_box.x + content_box.width - 145, action_y, 125, 32)
 
         return {
             "modal_rect": modal_rect,
@@ -705,26 +705,29 @@ class HUD:
         self._draw_tech_corner_brackets(hud_surf, panel, (*accent_col, min(220, alpha_int)), bracket_len=10, width=2)
 
         # Top Header Divider Bar
-        header_h = 42
+        header_h = 43
         header_surf = pygame.Surface((panel.width, header_h), pygame.SRCALPHA)
         header_surf.fill((14, 18, 28, min(210, alpha_int)))
         hud_surf.blit(header_surf, (panel.x, panel.y))
         pygame.draw.line(hud_surf, (*accent_col, min(50, alpha_int)), (panel.x + 8, panel.y + header_h), (panel.right - 8, panel.y + header_h))
 
+        pill_y = panel.y + 11
+        pill_h = 20
+
         # Title: colors
         t_surf = self.font_title.render("colors", True, (240, 245, 255))
-        hud_surf.blit(t_surf, (panel.x + 14, panel.y + 9))
+        hud_surf.blit(t_surf, (panel.x + 14, panel.y + (header_h - t_surf.get_height()) // 2))
 
         # Obvious & Prominent Engine Selection Badge (Clickable, does not affect light mode)
         eng_name = "colors2.0" if is_c2 else "colors1.0"
         eng_fg = (0, 240, 255) if is_c2 else (255, 140, 20)
         eng_bg = (10, 36, 52) if is_c2 else (48, 24, 12)
-        eng_tw = self.font_tiny.size(eng_name)[0] + 16
-        self.badge_engine = pygame.Rect(panel.x + 14 + t_surf.get_width() + 10, panel.y + 9, eng_tw, 20)
+        eng_tw = self.font_tiny.size(eng_name)[0] + 14
+        self.badge_engine = pygame.Rect(panel.x + 14 + t_surf.get_width() + 10, pill_y, eng_tw, pill_h)
         pygame.draw.rect(hud_surf, (*eng_bg, alpha_int), self.badge_engine, border_radius=3)
         pygame.draw.rect(hud_surf, (*eng_fg, min(220, alpha_int)), self.badge_engine, width=1, border_radius=3)
         eng_render = self.font_tiny.render(eng_name, True, eng_fg)
-        hud_surf.blit(eng_render, (self.badge_engine.x + (self.badge_engine.width - eng_render.get_width()) // 2, self.badge_engine.y + (20 - eng_render.get_height()) // 2))
+        hud_surf.blit(eng_render, (self.badge_engine.x + (self.badge_engine.width - eng_render.get_width()) // 2, self.badge_engine.y + (pill_h - eng_render.get_height()) // 2))
 
         cur_hdr_x = self.badge_engine.right + 8
 
@@ -734,49 +737,53 @@ class HUD:
             light_text = f"LIGHT: {c_name.upper()}"
             light_fg = (255, 215, 70)
             light_bg = (44, 34, 14)
-            l_tw = self.font_tiny.size(light_text)[0] + 14
-            light_pill_rect = pygame.Rect(cur_hdr_x, panel.y + 9, l_tw, 20)
+            l_tw = self.font_tiny.size(light_text)[0] + 12
+            light_pill_rect = pygame.Rect(cur_hdr_x, pill_y, l_tw, pill_h)
             pygame.draw.rect(hud_surf, (*light_bg, alpha_int), light_pill_rect, border_radius=3)
             pygame.draw.rect(hud_surf, (*light_fg, min(180, alpha_int)), light_pill_rect, width=1, border_radius=3)
             l_render = self.font_tiny.render(light_text, True, light_fg)
-            hud_surf.blit(l_render, (light_pill_rect.x + (light_pill_rect.width - l_render.get_width()) // 2, light_pill_rect.y + (20 - l_render.get_height()) // 2))
+            hud_surf.blit(l_render, (light_pill_rect.x + (light_pill_rect.width - l_render.get_width()) // 2, light_pill_rect.y + (pill_h - l_render.get_height()) // 2))
             cur_hdr_x = light_pill_rect.right + 8
 
-        # Status Pill for Special Visual Modes (Overdrive / Album Art / Red Only)
+        # Status Pill for Special Visual Modes (when horizontal header budget allows)
         special_pill = None
-        if visualizer.overdrive_mode:
-            special_pill = ("OVERDRIVE", (255, 80, 60), (45, 16, 20))
-        elif visualizer.is_album_art_active():
-            special_pill = ("ALBUM ART", (0, 240, 255), (12, 38, 52))
-        elif visualizer.safe_mode:
-            special_pill = ("SAFE GLOW", (80, 240, 160), (12, 42, 26))
-        elif visualizer.mode == MODE_RED_ONLY:
-            special_pill = ("RED ONLY", (255, 50, 65), (45, 12, 18))
+        if panel.width >= 980:
+            if visualizer.overdrive_mode:
+                special_pill = ("OVERDRIVE", (255, 80, 60), (45, 16, 20))
+            elif visualizer.is_album_art_active():
+                special_pill = ("ALBUM ART", (0, 240, 255), (12, 38, 52))
+            elif visualizer.safe_mode:
+                special_pill = ("SAFE GLOW", (80, 240, 160), (12, 42, 26))
+            elif visualizer.mode == MODE_RED_ONLY:
+                special_pill = ("RED ONLY", (255, 50, 65), (45, 12, 18))
 
         if special_pill:
             sp_txt, sp_fg, sp_bg = special_pill
-            sp_tw = self.font_tiny.size(sp_txt)[0] + 14
-            sp_rect = pygame.Rect(cur_hdr_x, panel.y + 9, sp_tw, 20)
+            sp_tw = self.font_tiny.size(sp_txt)[0] + 12
+            sp_rect = pygame.Rect(cur_hdr_x, pill_y, sp_tw, pill_h)
             pygame.draw.rect(hud_surf, (*sp_bg, alpha_int), sp_rect, border_radius=3)
             pygame.draw.rect(hud_surf, (*sp_fg, min(180, alpha_int)), sp_rect, width=1, border_radius=3)
             sp_render = self.font_tiny.render(sp_txt, True, sp_fg)
-            hud_surf.blit(sp_render, (sp_rect.x + (sp_rect.width - sp_render.get_width()) // 2, sp_rect.y + (20 - sp_render.get_height()) // 2))
+            hud_surf.blit(sp_render, (sp_rect.x + (sp_rect.width - sp_render.get_width()) // 2, sp_rect.y + (pill_h - sp_render.get_height()) // 2))
             cur_hdr_x = sp_rect.right + 8
 
         # Real-Time Telemetry & Math Console Toggle Button
-        con_text = "CONSOLE LOG [~]" if not self.show_console else "CONSOLE LOG [ACTIVE]"
+        if panel.width >= 1120:
+            con_text = "CONSOLE LOG [~]" if not self.show_console else "CONSOLE [ON]"
+        else:
+            con_text = "CONSOLE [~]" if not self.show_console else "CONSOLE [ON]"
         con_fg = (0, 255, 180) if self.show_console else (140, 180, 210)
         con_bg = (10, 48, 36) if self.show_console else (16, 24, 36)
-        con_tw = self.font_tiny.size(con_text)[0] + 16
-        self.btn_console = pygame.Rect(cur_hdr_x, panel.y + 9, con_tw, 20)
+        con_tw = self.font_tiny.size(con_text)[0] + 14
+        self.btn_console = pygame.Rect(cur_hdr_x, pill_y, con_tw, pill_h)
         pygame.draw.rect(hud_surf, (*con_bg, alpha_int), self.btn_console, border_radius=3)
         pygame.draw.rect(hud_surf, (*con_fg, min(180, alpha_int)), self.btn_console, width=1, border_radius=3)
         con_render = self.font_tiny.render(con_text, True, con_fg)
-        hud_surf.blit(con_render, (self.btn_console.x + (self.btn_console.width - con_render.get_width()) // 2, self.btn_console.y + (20 - con_render.get_height()) // 2))
+        hud_surf.blit(con_render, (self.btn_console.x + (self.btn_console.width - con_render.get_width()) // 2, self.btn_console.y + (pill_h - con_render.get_height()) // 2))
 
         left_hdr_end = self.btn_console.right + 14
 
-        # Right Header Pills (Source, Hardware, Network) - anchored cleanly to left of card
+        # Right Header Pills (Source, Hardware, Network) - anchored left of card, strictly yielding to center audio zone
         right_pills = []
         is_spotify = (audio_mgr and getattr(audio_mgr, "devices", None) and
                       len(audio_mgr.devices) > audio_mgr.current_device_index and
@@ -785,8 +792,8 @@ class HUD:
             right_pills.append(("SPOTIFY", (0, 240, 160), (10, 36, 24)))
         else:
             dev_name = audio_mgr.current_device_name if audio_mgr else "DEFAULT"
-            if len(dev_name) > 14:
-                dev_name = dev_name[:12] + ".."
+            if len(dev_name) > 12:
+                dev_name = dev_name[:10] + ".."
             right_pills.append((dev_name.upper(), (100, 220, 255), (14, 30, 44)))
 
         if razer_mgr and razer_mgr.device_count > 0 and razer_mgr.enabled:
@@ -801,99 +808,123 @@ class HUD:
         elif sync_mgr and sync_mgr.role == ROLE_CLIENT:
             right_pills.append(("CLIENT", (100, 240, 255), (14, 32, 48)))
 
-        card_anchor_x = self.card_album_art.x if hasattr(self, "card_album_art") else (panel.right - 238)
-        rx = card_anchor_x - 12
+        card_anchor_x = self.card_album_art.x if hasattr(self, "card_album_art") else (panel.right - 268)
+        min_center_budget = 280 if panel.width >= 1000 else 150
+        rx = card_anchor_x - 10
         for p_name, p_fg, p_bg in reversed(right_pills):
-            p_tw = self.font_tiny.size(p_name)[0] + 12
+            p_tw = self.font_tiny.size(p_name)[0] + 10
+            if rx - p_tw - 12 < left_hdr_end + min_center_budget:
+                continue
             rx -= p_tw
-            r_pill = pygame.Rect(rx, panel.y + 9, p_tw, 20)
+            r_pill = pygame.Rect(rx, pill_y, p_tw, pill_h)
             pygame.draw.rect(hud_surf, (*p_bg, alpha_int), r_pill, border_radius=3)
             pygame.draw.rect(hud_surf, (*p_fg, min(140, alpha_int)), r_pill, width=1, border_radius=3)
             p_render = self.font_tiny.render(p_name, True, p_fg)
-            hud_surf.blit(p_render, (r_pill.x + (r_pill.width - p_render.get_width()) // 2, r_pill.y + (20 - p_render.get_height()) // 2))
-            rx -= 6
+            hud_surf.blit(p_render, (r_pill.x + (r_pill.width - p_render.get_width()) // 2, r_pill.y + (pill_h - p_render.get_height()) // 2))
+            rx -= 5
 
-        # 2. Audio & Media Deck (Center Row: Spectrum, VU, BPM bounded without clipping)
-        audio_zone_right = max(left_hdr_end + 200, rx - 10)
-        avail_for_audio = max(180, audio_zone_right - left_hdr_end)
+        # 2. Audio & Media Deck (Center Row: Spectrum, VU, BPM strictly bounded inside [left_hdr_end, rx - 10])
+        audio_zone_right = max(left_hdr_end, rx - 10)
+        avail_for_audio = max(0, audio_zone_right - left_hdr_end)
 
-        spec_x = left_hdr_end
-        spec_y = panel.y + 10
-        spec_w = min(130, max(50, int(avail_for_audio * 0.36)))
-        spec_h = 26
-
-        # Background chamber for spectrum
-        spec_bg = pygame.Rect(spec_x - 3, spec_y - 2, spec_w + 6, spec_h + 4)
-        pygame.draw.rect(hud_surf, (14, 18, 28, alpha_int), spec_bg, border_radius=3)
-        pygame.draw.rect(hud_surf, (30, 48, 68, alpha_int), spec_bg, width=1, border_radius=3)
-
-        spec_bars = audio_state.get("spectrum_bars", [])
-        num_bars = len(spec_bars)
-        if num_bars > 0:
-            bw = (spec_w - (num_bars - 1) * 2) / num_bars
-            for i, val in enumerate(spec_bars):
-                bh = int(val * spec_h)
-                bx = spec_x + i * (bw + 2)
-                ratio = i / max(1, num_bars - 1)
-                bar_r = int(20 + ratio * 235)
-                bar_g = int(240 * (1.0 - ratio * 0.4))
-                bar_b = int(255)
-                bar_rect = pygame.Rect(int(bx), spec_y + spec_h - bh, max(2, int(bw)), max(2, bh))
-                pygame.draw.rect(hud_surf, (bar_r, bar_g, bar_b, alpha_int), bar_rect, border_radius=1)
-                if bh > 3:
-                    cap_rect = pygame.Rect(int(bx), spec_y + spec_h - bh, max(2, int(bw)), 2)
-                    pygame.draw.rect(hud_surf, (255, 255, 255, alpha_int), cap_rect)
-
-        # Frequency VU Level Meters (BAS, MID, HIG - 100% visible above waveform)
-        levels_x = spec_x + spec_w + 12
-        levels_y = panel.y + 8
-        meter_w = min(68, max(36, int(avail_for_audio * 0.20)))
-        meter_h = 6
-
-        b_val = audio_state.get("bass_level", 0.0)
-        m_val = audio_state.get("mid_level", 0.0)
-        h_val = audio_state.get("high_level", 0.0)
-
-        hud_surf.blit(self.font_tiny.render("BAS", True, (255, 90, 130)), (levels_x, levels_y - 2))
-        self._render_segmented_vu(hud_surf, levels_x + 28, levels_y, meter_w, meter_h, b_val, (255, 40, 100), alpha_int)
-
-        hud_surf.blit(self.font_tiny.render("MID", True, (60, 240, 140)), (levels_x, levels_y + 10))
-        self._render_segmented_vu(hud_surf, levels_x + 28, levels_y + 12, meter_w, meter_h, m_val, (50, 240, 130), alpha_int)
-
-        hud_surf.blit(self.font_tiny.render("HIG", True, (70, 200, 255)), (levels_x, levels_y + 22))
-        self._render_segmented_vu(hud_surf, levels_x + 28, levels_y + 24, meter_w, meter_h, h_val, (60, 210, 255), alpha_int)
-
-        # Beat Pulse Reticle & BPM
-        beat_x = levels_x + 28 + meter_w + 14
-        beat_y = panel.y + 20
-        is_beating = visualizer.kick_intensity > 0.4
-
-        reticle_col = (255, 40, 120) if is_beating else (45, 60, 80)
-        pygame.draw.circle(hud_surf, reticle_col, (beat_x, beat_y), 9, width=1)
-        if is_beating:
-            pygame.draw.circle(hud_surf, (255, 50, 140, alpha_int), (beat_x, beat_y), 6)
-            pygame.draw.circle(hud_surf, (255, 255, 255, alpha_int), (beat_x, beat_y), 2)
-        else:
-            pygame.draw.circle(hud_surf, (35, 45, 60, alpha_int), (beat_x, beat_y), 2)
-
+        # Measure Beat Reticle + BPM + KEY/SECTION block first so it never overflows right
         bpm = audio_state.get("bpm", 0.0)
         bpm_str = f"{int(round(bpm))} BPM" if bpm > 30 else "-- BPM"
         bpm_surf = self.font_title.render(bpm_str, True, (0, 240, 255))
-        hud_surf.blit(bpm_surf, (beat_x + 14, beat_y - 14))
 
         pitch_name = audio_state.get("pitch_name", "C")
         sec_name = audio_state.get("section_name", "VERSE")
         pitch_badge = f"KEY:{pitch_name}"
         p_surf = self.font_tiny.render(pitch_badge, True, (255, 120, 220))
-        hud_surf.blit(p_surf, (beat_x + 14, beat_y + 4))
-
         if sec_name == "CHORUS":
             sec_surf = self.font_tiny.render("[CHORUS]", True, (255, 60, 180))
         elif sec_name == "BUILDUP":
             sec_surf = self.font_tiny.render("[BUILDUP]", True, (255, 200, 40))
         else:
             sec_surf = self.font_tiny.render("[VERSE]", True, (0, 220, 255))
-        hud_surf.blit(sec_surf, (beat_x + 14 + p_surf.get_width() + 6, beat_y + 4))
+
+        key_sec_w = p_surf.get_width() + 5 + sec_surf.get_width()
+        bpm_text_block_w = max(bpm_surf.get_width(), key_sec_w)
+        bpm_total_w = 24 + bpm_text_block_w  # 10px reticle radius + 14px offset + text
+
+        rem_for_meters = avail_for_audio - bpm_total_w
+        show_vu = rem_for_meters >= 84
+        meter_w = min(68, max(36, int((rem_for_meters - 46) * 0.42))) if show_vu else 0
+        vu_total_w = (28 + meter_w + 14) if show_vu else 0
+
+        rem_for_spec = rem_for_meters - vu_total_w
+        show_spec = rem_for_spec >= 60
+        spec_w = min(112, max(44, rem_for_spec - 16)) if show_spec else 0
+        spec_total_w = (spec_w + 14) if show_spec else 0
+
+        used_audio_w = spec_total_w + vu_total_w + bpm_total_w
+        cur_cx = left_hdr_end + max(0, (avail_for_audio - used_audio_w) // 2)
+
+        if show_spec:
+            spec_x = cur_cx
+            spec_y = panel.y + 8
+            spec_h = 26
+
+            spec_bg = pygame.Rect(spec_x - 3, spec_y - 2, spec_w + 6, spec_h + 4)
+            pygame.draw.rect(hud_surf, (14, 18, 28, alpha_int), spec_bg, border_radius=3)
+            pygame.draw.rect(hud_surf, (30, 48, 68, alpha_int), spec_bg, width=1, border_radius=3)
+
+            spec_bars = audio_state.get("spectrum_bars", [])
+            num_bars = len(spec_bars)
+            if num_bars > 0:
+                bw = (spec_w - (num_bars - 1) * 2) / num_bars
+                for i, val in enumerate(spec_bars):
+                    bh = int(min(1.0, max(0.0, float(val))) * spec_h)
+                    bx = spec_x + i * (bw + 2)
+                    ratio = i / max(1, num_bars - 1)
+                    bar_r = int(20 + ratio * 235)
+                    bar_g = int(240 * (1.0 - ratio * 0.4))
+                    bar_b = 255
+                    bar_rect = pygame.Rect(int(bx), spec_y + spec_h - bh, max(2, int(bw)), max(2, bh))
+                    pygame.draw.rect(hud_surf, (bar_r, bar_g, bar_b, alpha_int), bar_rect, border_radius=1)
+                    if bh > 3:
+                        cap_rect = pygame.Rect(int(bx), spec_y + spec_h - bh, max(2, int(bw)), 2)
+                        pygame.draw.rect(hud_surf, (255, 255, 255, alpha_int), cap_rect)
+            cur_cx += spec_total_w
+
+        if show_vu:
+            # Frequency VU Level Meters (BAS, MID, HIG - cleanly inside header_h=43)
+            levels_x = cur_cx
+            levels_y = panel.y + 6
+            meter_h = 6
+
+            b_val = audio_state.get("bass_level", 0.0)
+            m_val = audio_state.get("mid_level", 0.0)
+            h_val = audio_state.get("high_level", 0.0)
+
+            hud_surf.blit(self.font_tiny.render("BAS", True, (255, 90, 130)), (levels_x, levels_y - 3))
+            self._render_segmented_vu(hud_surf, levels_x + 28, levels_y, meter_w, meter_h, b_val, (255, 40, 100), alpha_int)
+
+            hud_surf.blit(self.font_tiny.render("MID", True, (60, 240, 140)), (levels_x, levels_y + 8))
+            self._render_segmented_vu(hud_surf, levels_x + 28, levels_y + 11, meter_w, meter_h, m_val, (50, 240, 130), alpha_int)
+
+            hud_surf.blit(self.font_tiny.render("HIG", True, (70, 200, 255)), (levels_x, levels_y + 19))
+            self._render_segmented_vu(hud_surf, levels_x + 28, levels_y + 22, meter_w, meter_h, h_val, (60, 210, 255), alpha_int)
+            cur_cx += vu_total_w
+
+        if avail_for_audio >= 90:
+            # Beat Pulse Reticle & BPM
+            beat_x = cur_cx + 9
+            beat_y = panel.y + 21
+            is_beating = visualizer.kick_intensity > 0.4
+
+            reticle_col = (255, 40, 120) if is_beating else (45, 60, 80)
+            pygame.draw.circle(hud_surf, reticle_col, (beat_x, beat_y), 9, width=1)
+            if is_beating:
+                pygame.draw.circle(hud_surf, (255, 50, 140, alpha_int), (beat_x, beat_y), 6)
+                pygame.draw.circle(hud_surf, (255, 255, 255, alpha_int), (beat_x, beat_y), 2)
+            else:
+                pygame.draw.circle(hud_surf, (35, 45, 60, alpha_int), (beat_x, beat_y), 2)
+
+            hud_surf.blit(bpm_surf, (beat_x + 14, panel.y + 5))
+            if avail_for_audio >= bpm_total_w:
+                hud_surf.blit(p_surf, (beat_x + 14, panel.y + 26))
+                hud_surf.blit(sec_surf, (beat_x + 14 + p_surf.get_width() + 5, panel.y + 26))
 
         # Now Playing Native Album Cover Artwork Card
         if media_mgr and hasattr(self, "card_album_art"):
@@ -919,24 +950,33 @@ class HUD:
                 icon_rect = pygame.Rect(card_rect.x + 2, card_rect.y + 2, 36, 36)
                 pygame.draw.rect(hud_surf, (22, 28, 42, alpha_int), icon_rect, border_radius=3)
                 note_surf = self.font_main.render("ART", True, (0, 220, 255))
-                hud_surf.blit(note_surf, (card_rect.x + 6, card_rect.y + 10))
+                hud_surf.blit(note_surf, (card_rect.x + 6, card_rect.y + 11))
 
             raw_title = media_info.get("title", "") or "No Media Playing"
             raw_artist = media_info.get("artist", "") or ("WinRT Active" if media_info.get("has_art") else "Audio Standby")
 
-            max_char = max(11, (card_rect.width - 95) // 8)
-            disp_title = (raw_title[:max_char] + "..") if len(raw_title) > max_char + 2 else raw_title
-            disp_artist = (raw_artist[:max_char + 2] + "..") if len(raw_artist) > max_char + 4 else raw_artist
+            txt_avail_w = max(40, card_rect.width - 50)
+            disp_title = str(raw_title)
+            if self.font_small.size(disp_title)[0] > txt_avail_w:
+                while len(disp_title) > 3 and self.font_small.size(disp_title + "..")[0] > txt_avail_w:
+                    disp_title = disp_title[:-1]
+                disp_title = disp_title + ".."
+
+            disp_artist = str(raw_artist)
+            if self.font_tiny.size(disp_artist)[0] > txt_avail_w:
+                while len(disp_artist) > 3 and self.font_tiny.size(disp_artist + "..")[0] > txt_avail_w:
+                    disp_artist = disp_artist[:-1]
+                disp_artist = disp_artist + ".."
 
             t_col = (255, 255, 255) if is_art_active else (205, 215, 230)
             t_surf = self.font_small.render(disp_title, True, t_col)
             a_surf = self.font_tiny.render(disp_artist, True, (130, 145, 170))
-            hud_surf.blit(t_surf, (card_rect.x + 44, card_rect.y + 2))
-            hud_surf.blit(a_surf, (card_rect.x + 44, card_rect.y + 15))
+            hud_surf.blit(t_surf, (card_rect.x + 44, card_rect.y + 1))
+            hud_surf.blit(a_surf, (card_rect.x + 44, card_rect.y + 14))
 
-            chip_y = card_rect.y + 28
+            chip_y = card_rect.y + 30
             chip_w = 11
-            chip_h = 7
+            chip_h = 6
             for ci, col in enumerate(album_pal[:5]):
                 cx = card_rect.x + 44 + ci * (chip_w + 3)
                 pygame.draw.rect(hud_surf, (*col, alpha_int), (cx, chip_y, chip_w, chip_h), border_radius=1)
@@ -944,13 +984,13 @@ class HUD:
 
             if is_paused:
                 paused_badge = self.font_tiny.render("[PAUSED]", True, (255, 180, 40))
-                hud_surf.blit(paused_badge, (card_rect.right - paused_badge.get_width() - 5, chip_y - 2))
+                hud_surf.blit(paused_badge, (card_rect.right - paused_badge.get_width() - 8, card_rect.y + 26))
             elif is_art_active:
                 active_badge = self.font_tiny.render("[ACTIVE]", True, (0, 240, 255))
-                hud_surf.blit(active_badge, (card_rect.right - active_badge.get_width() - 5, chip_y - 2))
+                hud_surf.blit(active_badge, (card_rect.right - active_badge.get_width() - 8, card_rect.y + 26))
             else:
                 off_badge = self.font_tiny.render("[STANDBY]", True, (90, 110, 135))
-                hud_surf.blit(off_badge, (card_rect.right - off_badge.get_width() - 5, chip_y - 2))
+                hud_surf.blit(off_badge, (card_rect.right - off_badge.get_width() - 8, card_rect.y + 26))
 
         # 3. Waveform Song Progress Bar Deck
         if hasattr(self, "waveform_rect"):
@@ -1188,15 +1228,22 @@ class HUD:
         if hasattr(self, "solid_name_rect") and self.solid_name_rect:
             tag_rect = self.solid_name_rect
             tag_name = visualizer.get_solid_color_name() if hasattr(visualizer, "get_solid_color_name") else "Solid"
+            tag_disp = f"[{tag_name}]"
+            max_tw = max(20, tag_rect.width - 8)
+            if self.font_tiny.size(tag_disp)[0] > max_tw:
+                short_name = str(tag_name)
+                while len(short_name) > 2 and self.font_tiny.size(f"[{short_name}..]")[0] > max_tw:
+                    short_name = short_name[:-1]
+                tag_disp = f"[{short_name}..]"
             tag_bg = (24, 20, 14, alpha_int) if solid_active else (14, 18, 28, alpha_int)
             tag_border = (*active_col, alpha_int) if solid_active else (45, 60, 80, alpha_int)
             pygame.draw.rect(hud_surf, tag_bg, tag_rect, border_radius=3)
             pygame.draw.rect(hud_surf, tag_border, tag_rect, width=1, border_radius=3)
-            tag_text = self.font_tiny.render(f"[{tag_name}]", True, (255, 255, 255) if solid_active else (140, 160, 185))
-            hud_surf.blit(tag_text, (tag_rect.x + (tag_rect.width - tag_text.get_width()) // 2, tag_rect.y + 4))
+            tag_text = self.font_tiny.render(tag_disp, True, (255, 255, 255) if solid_active else (140, 160, 185))
+            hud_surf.blit(tag_text, (tag_rect.x + (tag_rect.width - tag_text.get_width()) // 2, tag_rect.y + (tag_rect.height - tag_text.get_height()) // 2))
 
-        # Section Accent Line
-        sep_y = panel.y + 208
+        # Section Accent Line (cleanly between solid bar bottom 207 and quick toggles top 215)
+        sep_y = panel.y + 211
         pygame.draw.line(hud_surf, (*accent_col, min(45, alpha_int)), (panel.x + 18, sep_y), (panel.right - 18, sep_y))
 
         # 5. Interactive Dropdown Selectors Bar
@@ -1261,6 +1308,8 @@ class HUD:
 
         btn_eng = getattr(self, "btn_engine", getattr(self, "btn_mode_2_0", None))
         if btn_eng:
+            if self.font_small.size(eng_label)[0] > (btn_eng.width - 21):
+                eng_label = "colors1.0" if (visualizer and visualizer.is_colors_1_0_active()) else "colors2.0"
             self._render_button(hud_surf, btn_eng, eng_label,
                                 eng_bg, eng_border, alpha_int, has_pip=True, pip_active=True, pip_col=eng_pip_col)
 
@@ -1350,8 +1399,10 @@ class HUD:
 
         # 7. Minimal Clean Footer Navigation Strip
         hints = "ESC Exit/Close   ~ / Shift+C Console Log   2 colors2.0   3 colors1.0   X Overdrive   A Album   O Light Mode   P Palette   TAB Hide HUD"
+        if panel.width < 980:
+            hints = "ESC Exit   ~ Console   2 c2.0   3 c1.0   X Overdrive   A Album   O Light   P Palette   TAB Hide"
         hint_surf = self.font_tiny.render(hints, True, (120, 138, 165))
-        hud_surf.blit(hint_surf, (panel.x + (panel.width - hint_surf.get_width()) // 2, panel.bottom - 16))
+        hud_surf.blit(hint_surf, (panel.x + (panel.width - hint_surf.get_width()) // 2, panel.bottom - 22))
 
         hud_surf.set_alpha(alpha_int)
         screen.blit(hud_surf, (0, 0))
@@ -1376,9 +1427,9 @@ class HUD:
             self._draw_tech_corner_brackets(surf, rect, (*accent_col, alpha), bracket_len=5, width=1)
 
         cat_surf = self.font_tiny.render(category_label, True, (130, 155, 185))
-        surf.blit(cat_surf, (rect.x + 6, rect.y + 2))
+        surf.blit(cat_surf, (rect.x + 7, rect.y + 2))
 
-        avail_w = max(10, rect.width - 20)
+        avail_w = max(10, rect.width - 24)
         clean_val = str(value_str)
         if clean_val.startswith("[") and "]" in clean_val and not clean_val.startswith("[App:"):
             clean_val = clean_val.split("]", 1)[1].strip()
@@ -1390,10 +1441,10 @@ class HUD:
 
         val_col = (255, 255, 255) if is_open else (230, 240, 255)
         v_surf = self.font_small.render(clean_val, True, val_col)
-        surf.blit(v_surf, (rect.x + 6, rect.y + 13))
+        surf.blit(v_surf, (rect.x + 7, rect.y + 15))
 
         ch_x = rect.right - 9
-        ch_y = rect.y + rect.height // 2 + 3
+        ch_y = rect.y + rect.height // 2 + 4
         ch_col = accent_col if is_open else (120, 145, 175)
         if is_open:
             pygame.draw.polygon(surf, (*ch_col, alpha), [(ch_x - 4, ch_y + 2), (ch_x + 4, ch_y + 2), (ch_x, ch_y - 3)])
@@ -1465,15 +1516,15 @@ class HUD:
         use_two_cols = (num_items > 6)
 
         if use_two_cols:
-            col_w = 176
+            col_w = 216
             menu_w = col_w * 2 + 16
             num_rows = (num_items + 1) // 2
-            item_h = 24
+            item_h = 26
             menu_h = 30 + num_rows * item_h + 8
         else:
-            col_w = max(210, target_btn.width + 20)
+            col_w = max(230, target_btn.width + 24)
             menu_w = col_w + 16
-            item_h = 24
+            item_h = 26
             menu_h = 30 + num_items * item_h + 8
 
         menu_x = max(self.panel_rect.x + 8, min(self.panel_rect.right - menu_w - 8, target_btn.centerx - menu_w // 2))
@@ -1566,7 +1617,7 @@ class HUD:
                 txt_col = (165, 185, 210)
 
             t_surf = self.font_small.render(clean_lbl, True, txt_col)
-            drop_surf.blit(t_surf, (text_x, iy + 3))
+            drop_surf.blit(t_surf, (text_x, iy + max(1, (item_h - 2 - t_surf.get_height()) // 2)))
 
         screen.blit(drop_surf, (menu_x, menu_y))
 
@@ -1668,7 +1719,9 @@ class HUD:
         pygame.draw.rect(overlay, (0, 220, 255), modal_rect, width=1, border_radius=6)
         self._draw_tech_corner_brackets(overlay, modal_rect, (0, 240, 255), bracket_len=14, width=2)
 
-        head_txt = self.font_title.render("// MULTI-SYSTEM SYNC MATRIX [BLUETOOTH & LOCAL NETWORK]", True, (255, 255, 255))
+        head_str = "// MULTI-SYSTEM SYNC [BLUETOOTH & LOCAL NETWORK]"
+        head_font = self.font_title if (mx + 20 + self.font_title.size(head_str)[0] < layout["btn_close"].x - 12) else self.font_section
+        head_txt = head_font.render(head_str, True, (255, 255, 255))
         overlay.blit(head_txt, (mx + 20, my + 18))
 
         self._render_button(overlay, layout["btn_close"], "[X] CLOSE", (35, 42, 58), (140, 160, 180), 255)
@@ -1799,7 +1852,9 @@ class HUD:
         pygame.draw.rect(overlay, (255, 60, 60), dialog_rect, width=1, border_radius=6)
         self._draw_tech_corner_brackets(overlay, dialog_rect, (255, 70, 70), bracket_len=14, width=2)
 
-        warn_title = self.font_title.render("// SYSTEM PROTOCOL ADVISORY: PHOTOSENSITIVITY & SEIZURE RISK", True, (255, 80, 80))
+        warn_str = "// SYSTEM ADVISORY: PHOTOSENSITIVITY & SEIZURE RISK"
+        warn_font = self.font_title if (self.font_title.size(warn_str)[0] <= dialog_rect.width - 50) else self.font_section
+        warn_title = warn_font.render(warn_str, True, (255, 80, 80))
         overlay.blit(warn_title, (dx + 25, dy + 22))
 
         lines = [
@@ -1929,16 +1984,20 @@ class HUD:
         self._draw_tech_corner_brackets(c_surf, vis_rect, (*accent_col, 180), bracket_len=8, width=1)
 
         # 2. Pipeline Flow Header Bar
-        pipe_h = 18
+        pipe_h = 20
         pipe_rect = pygame.Rect(vis_rect.x, vis_rect.y, vis_rect.width, pipe_h)
         pygame.draw.rect(c_surf, (14, 20, 32, 210), pipe_rect, border_top_left_radius=5, border_top_right_radius=5)
-        pipe_str = "// CONVERSION PIPELINE: AUDIO INPUT -> SPECTRAL FLUX & DYNAMIC THRESHOLDS -> PLL GRID FILTER -> HIT DETONATION -> STROBE FLASH"
-        c_surf.blit(self.font_tiny.render(pipe_str, True, (110, 190, 240)), (vis_rect.x + 8, vis_rect.y + 2))
 
         hist_len = len(self.telemetry_history)
         fps_str = f"BUFFER: {hist_len} FRAMES | LATENCY: <1.2ms"
         fps_s = self.font_tiny.render(fps_str, True, (80, 130, 175))
-        c_surf.blit(fps_s, (vis_rect.right - fps_s.get_width() - 8, vis_rect.y + 2))
+        fps_x = vis_rect.right - fps_s.get_width() - 8
+        c_surf.blit(fps_s, (fps_x, vis_rect.y + 3))
+
+        pipe_str = "// CONVERSION PIPELINE: AUDIO INPUT -> SPECTRAL FLUX & DYNAMIC THRESHOLDS -> PLL GRID FILTER -> HIT DETONATION -> STROBE FLASH"
+        if self.font_tiny.size(pipe_str)[0] > (fps_x - vis_rect.x - 16):
+            pipe_str = "// PIPELINE: AUDIO IN -> SPECTRAL FLUX & THRESH -> PLL -> DETONATION -> STROBE"
+        c_surf.blit(self.font_tiny.render(pipe_str, True, (110, 190, 240)), (vis_rect.x + 8, vis_rect.y + 3))
         pygame.draw.line(c_surf, (26, 42, 62, 160), (vis_rect.x + 4, vis_rect.y + pipe_h), (vis_rect.right - 4, vis_rect.y + pipe_h))
 
         # 3. Split Deck: Left Scope (64% width), Right Diagnostics (36% width)
@@ -1957,29 +2016,34 @@ class HUD:
         pygame.draw.rect(c_surf, (5, 8, 14, 245), scope_rect, border_radius=4)
         pygame.draw.rect(c_surf, (20, 32, 48, 160), scope_rect, width=1, border_radius=4)
 
-        det_h = 18
+        det_h = 20
         scope_up_h = int((inner_h - det_h - 10) * 0.54)
         scope_up_rect = pygame.Rect(scope_rect.x + 4, scope_rect.y + 3, scope_rect.width - 8, scope_up_h)
         det_rect = pygame.Rect(scope_rect.x + 4, scope_up_rect.bottom + 2, scope_rect.width - 8, det_h)
         scope_low_rect = pygame.Rect(scope_rect.x + 4, det_rect.bottom + 2, scope_rect.width - 8, scope_rect.bottom - det_rect.bottom - 5)
 
         # Scope Up: Audio Waveform, Bass Flux & Dynamic Threshold Curves
-        c_surf.blit(self.font_tiny.render("AUDIO INPUT: SPECTRAL FLUX (CYAN) VS DYNAMIC THRESHOLD (ORANGE) & 808 TRANSIENT", True, (90, 160, 210)), (scope_up_rect.x + 6, scope_up_rect.y + 2))
+        up_lbl = "AUDIO INPUT: SPECTRAL FLUX (CYAN) VS DYNAMIC THRESHOLD (ORANGE) & 808 TRANSIENT"
+        if self.font_tiny.size(up_lbl)[0] > scope_up_rect.width - 36:
+            up_lbl = "AUDIO: SPECTRAL FLUX (CYAN) VS THRESH (ORANGE) & 808"
+        c_surf.blit(self.font_tiny.render(up_lbl, True, (90, 160, 210)), (scope_up_rect.x + 6, scope_up_rect.y + 2))
 
         up_base_y = scope_up_rect.bottom - 4
-        up_top_y = scope_up_rect.y + 14
+        up_top_y = scope_up_rect.y + 18
         up_plot_h = max(10, up_base_y - up_top_y)
+
+        # Dedicated right axis gutter so 1.0 / 0.5 labels never collide with waveform curves
+        px_left = scope_up_rect.x + 6
+        px_right = scope_up_rect.right - 30
+        span_w = max(10, px_right - px_left)
 
         # Horizontal grid reference lines
         mid_y = up_base_y - up_plot_h // 2
-        pygame.draw.line(c_surf, (20, 32, 48, 100), (scope_up_rect.x + 4, up_top_y), (scope_up_rect.right - 4, up_top_y), 1)
-        pygame.draw.line(c_surf, (20, 32, 48, 80), (scope_up_rect.x + 4, mid_y), (scope_up_rect.right - 4, mid_y), 1)
-        c_surf.blit(self.font_tiny.render("1.0", True, (50, 80, 110)), (scope_up_rect.right - 22, up_top_y - 5))
-        c_surf.blit(self.font_tiny.render("0.5", True, (50, 80, 110)), (scope_up_rect.right - 22, mid_y - 5))
+        pygame.draw.line(c_surf, (20, 32, 48, 100), (px_left, up_top_y), (px_right, up_top_y), 1)
+        pygame.draw.line(c_surf, (20, 32, 48, 80), (px_left, mid_y), (px_right, mid_y), 1)
+        c_surf.blit(self.font_tiny.render("1.0", True, (75, 110, 145)), (px_right + 4, up_top_y - 5))
+        c_surf.blit(self.font_tiny.render("0.5", True, (75, 110, 145)), (px_right + 4, mid_y - 5))
 
-        px_left = scope_up_rect.x + 6
-        px_right = scope_up_rect.right - 6
-        span_w = max(10, px_right - px_left)
         max_buf = max(2, self.telemetry_history.maxlen)
         offset = max_buf - hist_len
 
@@ -1988,13 +2052,16 @@ class HUD:
 
         # Vertical PLL Beat Grid Lines & Detonations
         if hist_len > 0:
+            last_beat_lbl_x = -999
             for i, itm in enumerate(self.telemetry_history):
                 xi = get_item_x(i)
                 if itm.get("is_downbeat"):
-                    pygame.draw.line(c_surf, (0, 240, 255, 60), (xi, scope_up_rect.y + 2), (xi, scope_low_rect.bottom - 2), 1)
-                    c_surf.blit(self.font_tiny.render("BEAT", True, (0, 240, 255, 80)), (xi - 10, scope_up_rect.y + 2))
+                    pygame.draw.line(c_surf, (0, 240, 255, 60), (xi, up_top_y), (xi, scope_low_rect.bottom - 2), 1)
+                    if xi - last_beat_lbl_x >= 38:
+                        c_surf.blit(self.font_tiny.render("BEAT", True, (0, 240, 255, 110)), (xi + 2, up_top_y + 1))
+                        last_beat_lbl_x = xi
                 elif itm.get("is_backbeat"):
-                    pygame.draw.line(c_surf, (255, 220, 50, 45), (xi, scope_up_rect.y + 2), (xi, scope_low_rect.bottom - 2), 1)
+                    pygame.draw.line(c_surf, (255, 220, 50, 45), (xi, up_top_y), (xi, scope_low_rect.bottom - 2), 1)
 
         # Plot curves if >= 2 points
         if hist_len >= 2:
@@ -2042,36 +2109,47 @@ class HUD:
         # Detonation Conversion Track
         pygame.draw.rect(c_surf, (10, 15, 24, 230), det_rect, border_radius=2)
         pygame.draw.rect(c_surf, (24, 38, 56, 160), det_rect, width=1, border_radius=2)
-        c_surf.blit(self.font_tiny.render("DETONATIONS:", True, (75, 135, 185)), (det_rect.x + 6, det_rect.y + 3))
+        det_lbl_s = self.font_tiny.render("HITS:", True, (95, 165, 220))
+        det_min_x = det_rect.x + det_lbl_s.get_width() + 26
 
         if hist_len > 0:
             for i, itm in enumerate(self.telemetry_history):
                 xi = get_item_x(i)
+                badge_info = None
                 if itm.get("is_drop"):
-                    pygame.draw.rect(c_surf, (255, 45, 45), (xi - 13, det_rect.y + 1, 26, 14), border_radius=2)
-                    c_surf.blit(self.font_tiny.render("DROP", True, (255, 255, 255)), (xi - 11, det_rect.y + 2))
-                    pygame.draw.line(c_surf, (255, 60, 60, 160), (xi, scope_up_rect.y + 2), (xi, scope_low_rect.bottom - 2), 1)
+                    badge_info = ("DROP", (255, 45, 45), (255, 255, 255), (255, 60, 60, 160))
                 elif itm.get("is_kick"):
-                    pygame.draw.rect(c_surf, (0, 205, 110), (xi - 13, det_rect.y + 1, 26, 14), border_radius=2)
-                    c_surf.blit(self.font_tiny.render("KICK", True, (8, 20, 12)), (xi - 11, det_rect.y + 2))
-                    pygame.draw.line(c_surf, (0, 255, 130, 150), (xi, scope_up_rect.y + 2), (xi, scope_low_rect.bottom - 2), 1)
+                    badge_info = ("KICK", (0, 205, 110), (8, 20, 12), (0, 255, 130, 150))
                 elif itm.get("is_808"):
-                    pygame.draw.rect(c_surf, (185, 75, 245), (xi - 11, det_rect.y + 1, 23, 14), border_radius=2)
-                    c_surf.blit(self.font_tiny.render("808", True, (255, 255, 255)), (xi - 9, det_rect.y + 2))
-                    pygame.draw.line(c_surf, (210, 100, 255, 150), (xi, scope_up_rect.y + 2), (xi, scope_low_rect.bottom - 2), 1)
+                    badge_info = ("808", (185, 75, 245), (255, 255, 255), (210, 100, 255, 150))
                 elif itm.get("is_snare"):
-                    pygame.draw.rect(c_surf, (245, 205, 45), (xi - 15, det_rect.y + 1, 30, 14), border_radius=2)
-                    c_surf.blit(self.font_tiny.render("SNARE", True, (22, 18, 5)), (xi - 13, det_rect.y + 2))
-                    pygame.draw.line(c_surf, (255, 230, 60, 150), (xi, scope_up_rect.y + 2), (xi, scope_low_rect.bottom - 2), 1)
+                    badge_info = ("SNARE", (245, 205, 45), (22, 18, 5), (255, 230, 60, 150))
                 elif itm.get("is_hihat"):
-                    pygame.draw.rect(c_surf, (45, 185, 235), (xi - 11, det_rect.y + 1, 22, 14), border_radius=2)
-                    c_surf.blit(self.font_tiny.render("HAT", True, (10, 20, 25)), (xi - 9, det_rect.y + 2))
+                    badge_info = ("HAT", (45, 185, 235), (10, 20, 25), None)
+
+                if badge_info:
+                    b_txt, b_bg, b_fg, b_line = badge_info
+                    b_surf = self.font_tiny.render(b_txt, True, b_fg)
+                    bw = b_surf.get_width() + 8
+                    bx = xi - bw // 2
+                    if bx >= det_min_x and (bx + bw) <= (det_rect.right - 2):
+                        pygame.draw.rect(c_surf, b_bg, (bx, det_rect.y + 2, bw, det_rect.height - 4), border_radius=2)
+                        c_surf.blit(b_surf, (bx + 4, det_rect.y + (det_rect.height - b_surf.get_height()) // 2))
+                    if b_line:
+                        pygame.draw.line(c_surf, b_line, (xi, up_top_y), (xi, scope_low_rect.bottom - 2), 1)
+
+        # Draw HITS label backing on left so timeline pills never obscure it
+        pygame.draw.rect(c_surf, (14, 20, 32, 240), (det_rect.x + 1, det_rect.y + 1, det_lbl_s.get_width() + 12, det_rect.height - 2), border_radius=2)
+        c_surf.blit(det_lbl_s, (det_rect.x + 6, det_rect.y + (det_rect.height - det_lbl_s.get_height()) // 2))
 
         # Scope Low: Output Strobe Intensity & Decay Envelope (Screen & Hardware Response)
-        c_surf.blit(self.font_tiny.render("CONVERTED STROBE OUTPUT FLASH & DECAY (SCREEN & HARDWARE LIGHTING)", True, (110, 165, 215)), (scope_low_rect.x + 6, scope_low_rect.y + 2))
+        low_lbl = "CONVERTED STROBE OUTPUT FLASH & DECAY (SCREEN & HARDWARE)"
+        if self.font_tiny.size(low_lbl)[0] > scope_low_rect.width - 12:
+            low_lbl = "STROBE OUTPUT FLASH & DECAY (SCREEN & HARDWARE)"
+        c_surf.blit(self.font_tiny.render(low_lbl, True, (110, 165, 215)), (scope_low_rect.x + 6, scope_low_rect.y + 2))
 
         low_base_y = scope_low_rect.bottom - 4
-        low_top_y = scope_low_rect.y + 14
+        low_top_y = scope_low_rect.y + 16
         low_plot_h = max(10, low_base_y - low_top_y)
 
         if hist_len >= 2:
@@ -2096,11 +2174,14 @@ class HUD:
         pygame.draw.rect(c_surf, (5, 8, 14, 245), diag_rect, border_radius=4)
         pygame.draw.rect(c_surf, (20, 32, 48, 160), diag_rect, width=1, border_radius=4)
 
-        c_surf.blit(self.font_tiny.render("24-BAND SPECTRUM ANALYZER & PLL / 808 DIAGNOSTICS", True, (100, 210, 255)), (diag_rect.x + 8, diag_rect.y + 3))
+        diag_hdr = "24-BAND SPECTRUM ANALYZER & PLL / 808 DIAGNOSTICS"
+        if self.font_tiny.size(diag_hdr)[0] > diag_rect.width - 14:
+            diag_hdr = "24-BAND SPECTRUM & PLL / 808"
+        c_surf.blit(self.font_tiny.render(diag_hdr, True, (100, 210, 255)), (diag_rect.x + 8, diag_rect.y + 3))
 
         # 24-Band Spectrum Bars
-        spec_top_y = diag_rect.y + 18
-        spec_base_y = diag_rect.y + int(diag_rect.height * 0.52)
+        spec_top_y = diag_rect.y + 20
+        spec_base_y = diag_rect.y + int(diag_rect.height * 0.46)
         spec_bar_h = max(10, spec_base_y - spec_top_y)
         spec_w = diag_rect.width - 16
         num_bars = 24
@@ -2143,13 +2224,20 @@ class HUD:
                     py = spec_base_y - int(pv * spec_bar_h)
                     pygame.draw.line(c_surf, (240, 250, 255), (bx, py), (bx + bar_w - 1, py), 1)
 
-        # Zone labels below spectrum
+        # Zone labels below spectrum (collision-safe spacing)
         lbl_y = spec_base_y + 3
-        c_surf.blit(self.font_tiny.render("SUB", True, (180, 80, 255)), (start_bx, lbl_y))
-        c_surf.blit(self.font_tiny.render("BASS", True, (0, 220, 255)), (start_bx + 5 * (bar_w + bar_gap), lbl_y))
-        c_surf.blit(self.font_tiny.render("MID", True, (40, 230, 140)), (start_bx + 11 * (bar_w + bar_gap), lbl_y))
-        c_surf.blit(self.font_tiny.render("SNARE", True, (255, 215, 40)), (start_bx + 16 * (bar_w + bar_gap), lbl_y))
-        c_surf.blit(self.font_tiny.render("AIR", True, (255, 80, 210)), (start_bx + 21 * (bar_w + bar_gap), lbl_y))
+        zone_names = ("SUB", "BAS", "MID", "SNR", "AIR") if diag_rect.width < 380 else ("SUB", "BASS", "MID", "SNARE", "AIR")
+        zone_cols = ((180, 80, 255), (0, 220, 255), (40, 230, 140), (255, 215, 40), (255, 80, 210))
+        zone_bars = (0, 5, 11, 16, 21)
+        prev_zx = -999
+        for z_txt, z_col, z_bar in zip(zone_names, zone_cols, zone_bars):
+            zx = start_bx + z_bar * (bar_w + bar_gap)
+            if zx < prev_zx + 6:
+                zx = prev_zx + 6
+            z_surf = self.font_tiny.render(z_txt, True, z_col)
+            if zx + z_surf.get_width() <= diag_rect.right - 4:
+                c_surf.blit(z_surf, (zx, lbl_y))
+                prev_zx = zx + z_surf.get_width()
 
         # Dynamic Threshold overlay on bass & snare
         b_th = float(audio_state.get("dynamic_thresh", 0.0) or 0.0)
@@ -2158,11 +2246,11 @@ class HUD:
             pygame.draw.line(c_surf, (255, 145, 30, 180), (start_bx, th_y_spec), (start_bx + 9 * (bar_w + bar_gap), th_y_spec), 1)
 
         # Lower Gauges: PLL Phase Runway & 808 Transient vs Tail Meter
-        rem_y = lbl_y + 14
+        rem_y = lbl_y + 15
         rem_h = diag_rect.bottom - rem_y - 4
 
         # Gauge 1: PLL Phase Runway & Multiplier
-        pll_h = min(26, rem_h // 2 - 2)
+        pll_h = min(30, rem_h // 2 - 2)
         pll_rect = pygame.Rect(diag_rect.x + 8, rem_y, diag_rect.width - 16, pll_h)
         pygame.draw.rect(c_surf, (10, 15, 24, 210), pll_rect, border_radius=3)
         pygame.draw.rect(c_surf, (24, 38, 56, 140), pll_rect, width=1, border_radius=3)
@@ -2172,11 +2260,11 @@ class HUD:
         on_grid = g_mult > 1.05
         g_col = (0, 255, 140) if on_grid else ((255, 150, 40) if g_mult < 0.95 else (140, 170, 200))
         g_status = "BOOST" if on_grid else ("GATED" if g_mult < 0.95 else "NORM")
-        c_surf.blit(self.font_tiny.render(f"PLL PHASE [ 1 . 2 . 3 . 4 ] | MULT: {g_mult:.2f}x ({g_status})", True, g_col), (pll_rect.x + 6, pll_rect.y + 2))
+        c_surf.blit(self.font_tiny.render(f"PLL PHASE [ 1 . 2 . 3 . 4 ] | MULT: {g_mult:.2f}x ({g_status})", True, g_col), (pll_rect.x + 6, pll_rect.y + 3))
 
         # Phase Runway track & cursor
-        p_track_y = pll_rect.y + 16
-        if p_track_y < pll_rect.bottom - 2:
+        p_track_y = pll_rect.y + min(21, pll_rect.height - 5)
+        if p_track_y > pll_rect.y + 16 and p_track_y < pll_rect.bottom - 2:
             p_tw = pll_rect.width - 12
             pygame.draw.line(c_surf, (30, 48, 70), (pll_rect.x + 6, p_track_y), (pll_rect.x + 6 + p_tw, p_track_y), 2)
             for q in [0.0, 0.25, 0.5, 0.75, 1.0]:
@@ -2186,7 +2274,7 @@ class HUD:
             pygame.draw.circle(c_surf, (0, 240, 255), (cx, p_track_y), 3)
 
         # Gauge 2: 808 Transient Attack vs Gated Tail
-        att_h = min(26, rem_h - pll_h - 4)
+        att_h = min(30, rem_h - pll_h - 4)
         att_rect = pygame.Rect(diag_rect.x + 8, pll_rect.bottom + 3, diag_rect.width - 16, att_h)
         pygame.draw.rect(c_surf, (10, 15, 24, 210), att_rect, border_radius=3)
         pygame.draw.rect(c_surf, (24, 38, 56, 140), att_rect, width=1, border_radius=3)
@@ -2200,11 +2288,11 @@ class HUD:
         else:
             att_col = (255, 140, 50)
             att_txt = "808 STATUS: SUSTAIN TAIL [GATED / SUPPRESSED]"
-        c_surf.blit(self.font_tiny.render(att_txt, True, att_col), (att_rect.x + 6, att_rect.y + 2))
+        c_surf.blit(self.font_tiny.render(att_txt, True, att_col), (att_rect.x + 6, att_rect.y + 3))
 
         # 808 meter bar
-        att_bar_y = att_rect.y + 16
-        if att_bar_y < att_rect.bottom - 2:
+        att_bar_y = att_rect.y + min(20, att_rect.height - 6)
+        if att_bar_y > att_rect.y + 15 and att_bar_y < att_rect.bottom - 2:
             a_bw = att_rect.width - 12
             pygame.draw.rect(c_surf, (18, 26, 38), (att_rect.x + 6, att_bar_y, a_bw, 5), border_radius=2)
             fill_w = int(min(1.0, s_flux / max(0.01, s_thresh * 1.5 if s_thresh > 0 else 0.5)) * a_bw)
@@ -2223,7 +2311,7 @@ class HUD:
             self._update_telemetry_history(audio_state, visualizer)
 
         mon = self.active_mon_rect
-        c_w = min(1180, mon.width - 24)
+        c_w = min(1320, mon.width - 24)
 
         # Scale height based on available screen geometry
         if self.alpha > 20.0 and hasattr(self, "panel_rect"):
@@ -2249,40 +2337,46 @@ class HUD:
         self._draw_tech_corner_brackets(c_surf, pygame.Rect(0, 0, c_w, c_h), (*accent_col, 220), bracket_len=12, width=2)
 
         # 1. Console Top Header Bar
-        hdr_h = 32
+        hdr_h = 34
         hdr_rect = pygame.Rect(0, 0, c_w, hdr_h)
         pygame.draw.rect(c_surf, (14, 20, 32, 230), hdr_rect, border_top_left_radius=6, border_top_right_radius=6)
         pygame.draw.line(c_surf, (*accent_col, 70), (8, hdr_h), (c_w - 8, hdr_h))
 
         # Title
-        t_surf = self.font_section.render("colors // REAL-TIME LOGIC & MATH TELEMETRY CONSOLE", True, (240, 245, 255))
-        c_surf.blit(t_surf, (12, 8))
+        title_str = "colors // REAL-TIME LOGIC & MATH TELEMETRY CONSOLE"
+        if c_w < 920:
+            title_str = "colors // TELEMETRY CONSOLE"
+        t_surf = self.font_section.render(title_str, True, (240, 245, 255))
+        c_surf.blit(t_surf, (12, (hdr_h - t_surf.get_height()) // 2))
 
         # Live dot & Engine badge
-        live_dot = pygame.Rect(t_surf.get_width() + 24, 12, 7, 7)
+        live_dot = pygame.Rect(12 + t_surf.get_width() + 12, (hdr_h - 7) // 2, 7, 7)
         pygame.draw.circle(c_surf, (0, 255, 120), live_dot.center, 3)
         live_txt = self.font_tiny.render("LIVE", True, (0, 255, 120))
-        c_surf.blit(live_txt, (live_dot.right + 4, 8))
+        c_surf.blit(live_txt, (live_dot.right + 5, (hdr_h - live_txt.get_height()) // 2))
 
         eng_str = "[ colors2.0 PLL ]" if is_c2 else "[ colors1.0 RAW ]"
         eng_s = self.font_tiny.render(eng_str, True, accent_col)
-        c_surf.blit(eng_s, (live_dot.right + 34, 8))
+        eng_x = live_dot.right + 5 + live_txt.get_width() + 10
+        c_surf.blit(eng_s, (eng_x, (hdr_h - eng_s.get_height()) // 2))
 
-        # Hardware & Section telemetry
+        # Close button [X]
+        self.console_close_btn = pygame.Rect(self.console_rect.right - 28, self.console_rect.y + 7, 22, 20)
+        close_local = pygame.Rect(c_w - 28, 7, 22, 20)
+        pygame.draw.rect(c_surf, (35, 18, 24, 200), close_local, border_radius=3)
+        pygame.draw.rect(c_surf, (255, 70, 70, 180), close_local, width=1, border_radius=3)
+        x_surf = self.font_tiny.render("X", True, (255, 100, 100))
+        c_surf.blit(x_surf, (close_local.x + (close_local.width - x_surf.get_width()) // 2, close_local.y + (close_local.height - x_surf.get_height()) // 2))
+
+        # Hardware & Section telemetry (strictly anchored left of Close [X] button)
         bpm = audio_state.get("bpm", 0.0)
         bpm_conf = audio_state.get("bpm_confidence", 0.0)
         sec_name = audio_state.get("section_name", audio_state.get("section", "VERSE"))
         stat_str = f"BPM: {bpm:.1f} ({int(bpm_conf*100)}% conf) | SEC: {sec_name}"
         stat_s = self.font_tiny.render(stat_str, True, (130, 160, 195))
-        c_surf.blit(stat_s, (c_w - 240, 8))
-
-        # Close button [X]
-        self.console_close_btn = pygame.Rect(self.console_rect.right - 26, self.console_rect.y + 6, 20, 20)
-        close_local = pygame.Rect(c_w - 26, 6, 20, 20)
-        pygame.draw.rect(c_surf, (35, 18, 24, 200), close_local, border_radius=3)
-        pygame.draw.rect(c_surf, (255, 70, 70, 180), close_local, width=1, border_radius=3)
-        x_surf = self.font_tiny.render("X", True, (255, 100, 100))
-        c_surf.blit(x_surf, (close_local.x + 6, close_local.y + 3))
+        stat_x = close_local.x - 12 - stat_s.get_width()
+        if stat_x > eng_x + eng_s.get_width() + 10:
+            c_surf.blit(stat_s, (stat_x, (hdr_h - stat_s.get_height()) // 2))
 
         # 2. Large Visualizer Deck: Transients, Spectrum & Detonation Scope
         math_h = 88
@@ -2299,6 +2393,7 @@ class HUD:
         card_1 = pygame.Rect(12, math_y, col_w, math_h)
         pygame.draw.rect(c_surf, (12, 16, 26, 220), card_1, border_radius=4)
         pygame.draw.rect(c_surf, (30, 48, 70, 150), card_1, width=1, border_radius=4)
+        c_surf.set_clip(card_1.inflate(-4, -2))
         c_surf.blit(self.font_tiny.render("PLL PHASE-LOCKED LOOP & GRID", True, (0, 240, 255)), (card_1.x + 6, card_1.y + 4))
 
         beat_phase = float(audio_state.get("beat_phase", 0.0) or 0.0)
@@ -2315,11 +2410,13 @@ class HUD:
         c_surf.blit(self.font_tiny.render(f"Stability: {tempo_stab:.1f}% | Grid: {grid_mult:.2f}x ({pll_status})", True, (0, 255, 140) if on_grid else (170, 195, 220)), (card_1.x + 6, card_1.y + 35))
         c_surf.blit(self.font_tiny.render(f"Downbeat: {'ON-GRID [BOOST]' if is_downbeat else 'OFF-GRID'}", True, (0, 255, 140) if is_downbeat else (140, 160, 185)), (card_1.x + 6, card_1.y + 51))
         c_surf.blit(self.font_tiny.render(f"Backbeat: {'LOCKED [SNARE]' if is_backbeat else 'FLOAT'} | Lock: TRUE", True, (255, 215, 60) if is_backbeat else (120, 145, 175)), (card_1.x + 6, card_1.y + 67))
+        c_surf.set_clip(None)
 
         # Card 2: Musical Pitch & 12-Tone Chroma Harmony
         card_2 = pygame.Rect(card_1.right + col_gap, math_y, col_w, math_h)
         pygame.draw.rect(c_surf, (12, 16, 26, 220), card_2, border_radius=4)
         pygame.draw.rect(c_surf, (30, 48, 70, 150), card_2, width=1, border_radius=4)
+        c_surf.set_clip(card_2.inflate(-4, -2))
         c_surf.blit(self.font_tiny.render("MUSICAL PITCH & 12-TONE CHROMA", True, (255, 110, 220)), (card_2.x + 6, card_2.y + 4))
 
         pitch_name = str(audio_state.get("pitch_name", "C"))
@@ -2334,11 +2431,13 @@ class HUD:
         c_surf.blit(self.font_tiny.render(f"Harmonic Mod: {harm_prog}", True, (200, 180, 240)), (card_2.x + 6, card_2.y + 35))
         c_surf.blit(self.font_tiny.render(f"Secondary Accent: {sec_name_note} (Root 5th/4th)", True, (160, 185, 220)), (card_2.x + 6, card_2.y + 51))
         c_surf.blit(self.font_tiny.render(f"Palette Trigger: {'DYNAMIC ADVANCE' if is_c2 else 'STATIC PALETTE'}", True, (0, 240, 255) if is_c2 else (140, 160, 180)), (card_2.x + 6, card_2.y + 67))
+        c_surf.set_clip(None)
 
         # Card 3: Macro Section Analyzer
         card_3 = pygame.Rect(card_2.right + col_gap, math_y, col_w, math_h)
         pygame.draw.rect(c_surf, (12, 16, 26, 220), card_3, border_radius=4)
         pygame.draw.rect(c_surf, (30, 48, 70, 150), card_3, width=1, border_radius=4)
+        c_surf.set_clip(card_3.inflate(-4, -2))
         c_surf.blit(self.font_tiny.render("MACRO SECTION & ENERGY SURGE", True, (60, 230, 160)), (card_3.x + 6, card_3.y + 4))
 
         sec_probs = audio_state.get("section_probs", {"verse": 60, "buildup": 15, "chorus": 20, "breakdown": 5})
@@ -2354,11 +2453,13 @@ class HUD:
         c_surf.blit(self.font_tiny.render(f"Probs: V:{pv}% B:{pb}% C:{pc}% BR:{pbr}%", True, (170, 210, 235)), (card_3.x + 6, card_3.y + 35))
         c_surf.blit(self.font_tiny.render(f"RMS Energy: {tot_lvl:.3f} | Peak: {peak_lvl:.3f}", True, (140, 175, 205)), (card_3.x + 6, card_3.y + 51))
         c_surf.blit(self.font_tiny.render(f"Surge Status: {'BURST AMPLIFIED' if c_mult > 1.15 else 'NORMAL ENERGY'}", True, (255, 200, 40) if c_mult > 1.15 else (120, 145, 175)), (card_3.x + 6, card_3.y + 67))
+        c_surf.set_clip(None)
 
         # Card 4: 808 & Transient Math Engine
         card_4 = pygame.Rect(card_3.right + col_gap, math_y, col_w, math_h)
         pygame.draw.rect(c_surf, (12, 16, 26, 220), card_4, border_radius=4)
         pygame.draw.rect(c_surf, (30, 48, 70, 150), card_4, width=1, border_radius=4)
+        c_surf.set_clip(card_4.inflate(-4, -2))
         c_surf.blit(self.font_tiny.render("808 & TRANSIENT MATH ENGINE", True, (255, 180, 50)), (card_4.x + 6, card_4.y + 4))
 
         b_flux = float(audio_state.get("bass_flux", 0.0) or 0.0)
@@ -2382,6 +2483,7 @@ class HUD:
         c_surf.blit(self.font_tiny.render(f"808 Sub: {s_flux:.2f} / th {s_thresh:.2f} ({s_ratio:.1f}x) {'[TRIG]' if s_trig else ''}", True, (210, 120, 255) if s_trig else (150, 175, 200)), (card_4.x + 6, card_4.y + 35))
         c_surf.blit(self.font_tiny.render(f"808 Env: {'ATTACK IMPACT' if is_attack else 'TAIL GATED'} ({t_ratio:.2f}x)", True, (0, 240, 255) if is_attack else (255, 130, 80)), (card_4.x + 6, card_4.y + 51))
         c_surf.blit(self.font_tiny.render(f"Snare: {h_flux:.2f} / th {h_thresh:.2f} | Hat: {'PASS' if h_trig else 'GATE'}", True, (255, 220, 50) if h_trig else (130, 155, 180)), (card_4.x + 6, card_4.y + 67))
+        c_surf.set_clip(None)
 
         # 3.5 Peripheral & Mouse Hardware Telemetry Status Strip
         hw_y = math_y + math_h + 5

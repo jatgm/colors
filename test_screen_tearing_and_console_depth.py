@@ -246,6 +246,38 @@ class TestDeepConsoleBrainOverlay(unittest.TestCase):
         self.assertIsNotNone(self.hud.console_rect)
         mock_razer.get_mouse_telemetry.assert_called()
 
+    def test_hud_and_console_no_overlap_across_resolutions(self):
+        """Verify HUD elements and console close button maintain non-overlapping bounds across resolutions."""
+        from visualizer import VisualizerEngine
+        for w, h in [(1920, 1080), (1360, 800), (1280, 720), (1024, 768), (800, 600)]:
+            hud = HUD(w, h)
+            hud.warning_dismissed = True
+            hud.show_console = True
+            vis = VisualizerEngine(w, h)
+            surf = pygame.Surface((w, h))
+
+            # Verify vertical separation in HUD panel
+            self.assertLessEqual(hud.card_album_art.bottom, hud.waveform_rect.y)
+            self.assertLessEqual(hud.waveform_rect.bottom, hud.slider_sens_rect.y)
+            self.assertLessEqual(hud.btn_mode.bottom, hud.btn_solid_toggle.y)
+            self.assertLess(hud.btn_solid_toggle.bottom, hud.panel_rect.y + 211)
+            self.assertLess(hud.panel_rect.y + 211, hud.btn_overdrive.y)
+
+            audio_state = {
+                "bpm": 128.0,
+                "bpm_confidence": 0.9,
+                "bass_level": 0.7,
+                "mid_level": 0.5,
+                "high_level": 0.4,
+                "spectrum_bars": np.full(24, 0.4),
+                "pitch_name": "F#",
+                "section_name": "CHORUS",
+                "telemetry_logs": ["[12:00:00.000] [KICK] Test hit"],
+            }
+            hud.render(surf, None, vis, None, None, audio_state, False)
+            self.assertLess(hud.btn_console.right, hud.card_album_art.x)
+            self.assertTrue(hud.console_rect.contains(hud.console_close_btn))
+
 
 class TestZeroEmojiCompliance(unittest.TestCase):
     def test_zero_emojis_in_source_files(self):

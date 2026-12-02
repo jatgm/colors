@@ -336,6 +336,7 @@ class MouseLightingEngine:
         self.last_color = (0, 0, 0)
         self._last_flash_id = None
         self._contrast_toggle = 0
+        self._palette_cycle_idx = 0
 
     def generate_color(self, dt, col_left, col_right, strobe_cut, audio_state=None, is_dual=False, vis_state=None):
         """
@@ -388,12 +389,7 @@ class MouseLightingEngine:
         self.prev_snare_int = snare_int
 
         palette = vis_state.get("palette_colors", []) if vis_state else []
-        valid_palette_col = None
-        if palette:
-            for pc in palette:
-                if max(pc) > 30:
-                    valid_palette_col = pc
-                    break
+        valid_palette_cols = [pc for pc in palette if max(pc) > 30] if palette else []
 
         def _pick_beat_color(prefer_left=False, fallback=(0, 240, 255)):
             if m_mode in (getattr(config, "MODE_RED_ONLY", "[RED] Red Only"), "MODE_RED_ONLY", "[RED] Red Only"):
@@ -415,8 +411,10 @@ class MouseLightingEngine:
                     return col_right
                 if has_l:
                     return col_left
-            if valid_palette_col:
-                return valid_palette_col
+            if valid_palette_cols:
+                idx = self._palette_cycle_idx % len(valid_palette_cols)
+                self._palette_cycle_idx = (idx + 1) % len(valid_palette_cols)
+                return valid_palette_cols[idx]
             return fallback
 
         new_flash = False
@@ -496,8 +494,10 @@ class MouseLightingEngine:
 
             if self.flash_timer > 0.0:
                 self.flash_timer -= dt
-                self.last_color = self.flash_color
-                return self.flash_color
+                if self.flash_timer > 0.0:
+                    self.last_color = self.flash_color
+                    return self.flash_color
+                self.flash_timer = 0.0
 
             # Off-beat blackout cut: mouse cuts sharply to pitch black between beats
             self.last_state = "OFF-BEAT BLACKOUT"
@@ -546,6 +546,8 @@ class RazerChromaManager:
         self._mouse_lock = threading.Lock()
         self._mouse_event = threading.Event()
         self._mouse_target = None
+        self._mouse_reset_epoch = 0
+        self._kbd_reset_epoch = 0
         self._pending_mouse_beats = {
             "is_kick": False,
             "is_808": False,
@@ -553,6 +555,7 @@ class RazerChromaManager:
             "is_hihat": False,
             "is_drop": False,
         }
+        self._pending_mouse_beat_colors = None
 
         # Win32 API handles
         self.setupapi = None
@@ -599,14 +602,20 @@ class RazerChromaManager:
 
         with self._hid_lock:
             with self.lock:
-                # Close existing handles
-                for d in self.devices:
-                    try:
-                        self.kernel32.CloseHandle(d.handle)
-                    except Exception:
-                        pass
+                old_devices = list(self.devices)
                 self.devices = []
                 self.device_names = []
+                self.device_count = 0
+                self._kbd_reset_epoch += 1
+            with self._mouse_lock:
+                self._mouse_reset_epoch += 1
+            # Close existing handles under each device's lock so worker I/O never races CloseHandle
+            for d in old_devices:
+                try:
+                    with getattr(d, "lock", self._hid_lock):
+                        self.kernel32.CloseHandle(d.handle)
+                except Exception:
+                    pass
 
         class GUID(ctypes.Structure):
             _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
@@ -741,6 +750,10 @@ class RazerChromaManager:
 
     def _configure_devices(self):
         """Set all Razer devices to Normal/Driver mode, maximum hardware brightness, and initial blackout."""
+        with self._mouse_lock:
+            self._mouse_reset_epoch += 1
+        with self.lock:
+            self._kbd_reset_epoch += 1
         if not self.hid:
             return
         # 1. Device Modes:
@@ -882,28 +895,27 @@ class RazerChromaManager:
 
         # Dispatch directly to dedicated mouse strobe worker with latched beat accumulation
         # so rapid 165Hz frames or slow keyboard HID writes never drop mouse beat triggers.
-        audio_snapshot = None
-        if audio_state is not None:
-            audio_snapshot = dict(audio_state)
-            audio_snapshot["is_kick"] = False
-            audio_snapshot["is_808"] = False
-            audio_snapshot["is_snare"] = False
-            audio_snapshot["is_hihat"] = False
-            audio_snapshot["is_drop"] = False
-
         with self._mouse_lock:
+            has_beat_flag = False
             if audio_state:
                 if audio_state.get("is_kick", False):
                     self._pending_mouse_beats["is_kick"] = True
+                    has_beat_flag = True
                 if audio_state.get("is_808", False):
                     self._pending_mouse_beats["is_808"] = True
+                    has_beat_flag = True
                 if audio_state.get("is_snare", False):
                     self._pending_mouse_beats["is_snare"] = True
+                    has_beat_flag = True
                 if audio_state.get("is_hihat", False):
                     self._pending_mouse_beats["is_hihat"] = True
+                    has_beat_flag = True
                 if audio_state.get("is_drop", False):
                     self._pending_mouse_beats["is_drop"] = True
-            self._mouse_target = (c_left, c_right, strobe_cut, audio_snapshot, is_dual, vis_state)
+                    has_beat_flag = True
+            if has_beat_flag and (max(c_left) > 30 or max(c_right) > 30):
+                self._pending_mouse_beat_colors = (c_left, c_right)
+            self._mouse_target = (c_left, c_right, strobe_cut, is_dual, vis_state)
             self._mouse_event.set()
 
         # Drain any backlog so the keyboard queue only ever holds the newest frame (zero latency)
@@ -925,6 +937,7 @@ class RazerChromaManager:
         last_loop_time = time.perf_counter()
         last_hid_write_time = 0.0
         was_mouse_blackout = False
+        seen_mouse_epoch = self._mouse_reset_epoch
 
         # Pre-allocate mouse static blackout command (0x0F, 0x02, 0x09) on LOGO (0x04) with NOSTORE (0x00)
         buf_mouse_static_black = bytearray(91)
@@ -942,6 +955,11 @@ class RazerChromaManager:
         buf_sw = bytearray(91)
         cbuf_sw = (ctypes.c_char * 91).from_buffer(buf_sw)
 
+        def _pace_mouse_hid():
+            elapsed_hid = time.perf_counter() - last_hid_write_time
+            if elapsed_hid < 0.004:
+                time.sleep(0.004 - elapsed_hid)
+
         while self.running:
             # Wait for next frame or until active flash timer expires so blackout cuts are deterministic
             flash_rem = getattr(self.mouse_engine, "flash_timer", 0.0)
@@ -958,10 +976,16 @@ class RazerChromaManager:
 
             with self._mouse_lock:
                 self._mouse_event.clear()
+                if seen_mouse_epoch != self._mouse_reset_epoch:
+                    seen_mouse_epoch = self._mouse_reset_epoch
+                    last_sent_mouse_color = None
+                    was_mouse_blackout = False
                 target = self._mouse_target
                 pending_beats = dict(self._pending_mouse_beats)
                 for k in self._pending_mouse_beats:
                     self._pending_mouse_beats[k] = False
+                latched_beat_cols = self._pending_mouse_beat_colors
+                self._pending_mouse_beat_colors = None
 
             if not self.running:
                 break
@@ -975,28 +999,11 @@ class RazerChromaManager:
             if target is None:
                 continue
 
-            # Periodic keep-alive refresh during prolonged blackout (every 1.5s)
-            now_t = time.time()
             has_pending_beat = any(pending_beats.values())
-            if not woke and not has_pending_beat and was_mouse_blackout and getattr(self.mouse_engine, "flash_timer", 0.0) <= 0.0:
-                if now_t - last_refresh_time >= 1.5:
-                    last_refresh_time = now_t
-                    for dev in mouse_devs:
-                        try:
-                            led_id = getattr(dev, "led_id", 0x04)
-                            rep_mblack = _create_razer_report(0x0F, 0x02, 0x09, [0x00, led_id, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
-                            buf_mouse_static_black[1:] = rep_mblack
-                            with getattr(dev, "lock", self._hid_lock):
-                                if not self.running:
-                                    break
-                                self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_static_black, 91)
-                                if getattr(dev, "has_scroll_wheel", False):
-                                    self.hid.HidD_SetFeature(dev.handle, cbuf_sw_static_black, 91)
-                        except Exception:
-                            pass
-                continue
+            c_left, c_right, strobe_cut, is_dual, vis_state = target
 
-            c_left, c_right, strobe_cut, audio_snapshot, is_dual, vis_state = target
+            if has_pending_beat and latched_beat_cols is not None and max(c_left) <= 30 and max(c_right) <= 30:
+                c_left, c_right = latched_beat_cols
 
             if strobe_cut:
                 b_left, b_right = c_left, c_right
@@ -1004,75 +1011,82 @@ class RazerChromaManager:
                 b_left = self._boost_peripheral_color(c_left, strobe_cut=False)
                 b_right = self._boost_peripheral_color(c_right, strobe_cut=False)
 
-            if audio_snapshot is not None:
-                eff_audio = dict(audio_snapshot)
-                eff_audio.update(pending_beats)
-            elif has_pending_beat:
-                eff_audio = dict(pending_beats)
-            else:
-                eff_audio = None
+            eff_audio = dict(pending_beats) if has_pending_beat else None
 
             m_col = self.mouse_engine.generate_color(
                 dt, b_left, b_right, strobe_cut, audio_state=eff_audio, is_dual=is_dual, vis_state=vis_state
             )
 
+            now_t = time.time()
             is_mouse_blackout = (max(m_col) == 0)
             if is_mouse_blackout:
-                if not was_mouse_blackout:
-                    elapsed_hid = time.perf_counter() - last_hid_write_time
-                    if elapsed_hid < 0.004:
-                        time.sleep(0.004 - elapsed_hid)
+                if (not was_mouse_blackout) or (now_t - last_refresh_time >= 1.5):
+                    _pace_mouse_hid()
+                    sent_any = False
                     for dev in mouse_devs:
                         try:
                             led_id = getattr(dev, "led_id", 0x04)
                             rep_mblack = _create_razer_report(0x0F, 0x02, 0x09, [0x00, led_id, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
                             buf_mouse_static_black[1:] = rep_mblack
                             with getattr(dev, "lock", self._hid_lock):
-                                if not self.running:
+                                if not self.running or not self.enabled:
                                     break
-                                self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_static_black, 91)
-                                self.mouse_packet_count += 1
+                                if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_static_black, 91):
+                                    self.mouse_packet_count += 1
+                                    sent_any = True
+                                last_hid_write_time = time.perf_counter()
                                 if getattr(dev, "has_scroll_wheel", False):
+                                    time.sleep(0.004)
+                                    if not self.running or not self.enabled:
+                                        break
                                     rep_sw_b = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
                                     buf_sw_static_black[1:] = rep_sw_b
-                                    self.hid.HidD_SetFeature(dev.handle, cbuf_sw_static_black, 91)
-                                    self.mouse_packet_count += 1
-                            last_hid_write_time = time.perf_counter()
+                                    if self.hid.HidD_SetFeature(dev.handle, cbuf_sw_static_black, 91):
+                                        self.mouse_packet_count += 1
+                                        sent_any = True
+                                    last_hid_write_time = time.perf_counter()
                         except Exception:
                             pass
-                    was_mouse_blackout = True
-                    last_sent_mouse_color = (0, 0, 0)
-                    self.last_mouse_color = (0, 0, 0)
-                    self.last_mouse_state = "OFF-BEAT BLACKOUT"
-                    last_refresh_time = time.time()
+                    if sent_any or (not self.enabled) or (not self.running):
+                        was_mouse_blackout = True
+                        last_sent_mouse_color = (0, 0, 0)
+                        self.last_mouse_color = (0, 0, 0)
+                        self.last_mouse_state = "OFF-BEAT BLACKOUT"
+                        last_refresh_time = now_t
             else:
                 was_mouse_blackout = False
                 if m_col != last_sent_mouse_color:
-                    elapsed_hid = time.perf_counter() - last_hid_write_time
-                    if elapsed_hid < 0.004:
-                        time.sleep(0.004 - elapsed_hid)
-                    last_sent_mouse_color = m_col
-                    self.last_mouse_color = m_col
-                    self.last_mouse_state = getattr(self.mouse_engine, "last_state", "FLASH")
+                    _pace_mouse_hid()
+                    sent_any = False
                     for dev in mouse_devs:
                         try:
                             led_id = getattr(dev, "led_id", 0x04)
                             rep_ml = _create_razer_report(0x0F, 0x02, 0x09, [0x00, led_id, 0x01, 0x00, 0x00, 0x01, m_col[0], m_col[1], m_col[2]], txn=0x3F)
                             buf_mouse_logo[1:] = rep_ml
                             with getattr(dev, "lock", self._hid_lock):
-                                if not self.running:
+                                if not self.running or not self.enabled:
                                     break
-                                self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91)
-                                self.mouse_packet_count += 1
+                                if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91):
+                                    self.mouse_packet_count += 1
+                                    sent_any = True
+                                last_hid_write_time = time.perf_counter()
                                 if getattr(dev, "has_scroll_wheel", False):
+                                    time.sleep(0.004)
+                                    if not self.running or not self.enabled:
+                                        break
                                     rep_sw = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, m_col[0], m_col[1], m_col[2]], txn=0x3F)
                                     buf_sw[1:] = rep_sw
-                                    self.hid.HidD_SetFeature(dev.handle, cbuf_sw, 91)
-                                    self.mouse_packet_count += 1
-                            last_hid_write_time = time.perf_counter()
+                                    if self.hid.HidD_SetFeature(dev.handle, cbuf_sw, 91):
+                                        self.mouse_packet_count += 1
+                                        sent_any = True
+                                    last_hid_write_time = time.perf_counter()
                         except Exception:
                             pass
-                    last_refresh_time = time.time()
+                    if sent_any:
+                        last_sent_mouse_color = m_col
+                        self.last_mouse_color = m_col
+                        self.last_mouse_state = getattr(self.mouse_engine, "last_state", "FLASH")
+                        last_refresh_time = now_t
 
     def _worker_loop(self):
         """Asynchronous worker loop sending 91-byte USB HID feature reports for keyboards and auxiliary peripherals."""
@@ -1080,6 +1094,7 @@ class RazerChromaManager:
         last_refresh_time = time.time()
         last_loop_time = time.perf_counter()
         was_kbd_blackout = False
+        seen_kbd_epoch = self._kbd_reset_epoch
 
         # Pre-allocate static draw frame command for keyboard matrix (0x0F, 0x02, 0x0C, effect=0x08)
         buf_draw = bytearray(91)
@@ -1149,6 +1164,10 @@ class RazerChromaManager:
                 b_right = self._boost_peripheral_color(c_right, strobe_cut=False)
 
             with self.lock:
+                if seen_kbd_epoch != self._kbd_reset_epoch:
+                    seen_kbd_epoch = self._kbd_reset_epoch
+                    last_sent_row_bytes = [None] * 6
+                    was_kbd_blackout = False
                 devs = list(self.devices)
 
             if not devs or not self.enabled or not self.hid:
@@ -1171,7 +1190,7 @@ class RazerChromaManager:
                         if is_kbd_blackout:
                             if not was_kbd_blackout:
                                 with d_lock:
-                                    if not self.running:
+                                    if not self.running or not self.enabled:
                                         break
                                     self.hid.HidD_SetFeature(dev.handle, cbuf_kbd_off, 91)
                                 was_kbd_blackout = True
@@ -1182,7 +1201,6 @@ class RazerChromaManager:
                             for r in range(6):
                                 r_bytes = matrix[r].tobytes()
                                 if r_bytes != last_sent_row_bytes[r]:
-                                    last_sent_row_bytes[r] = r_bytes
                                     buf_r = row_bufs[r]
                                     buf_r[14:80] = r_bytes
                                     crc = 0
@@ -1190,14 +1208,15 @@ class RazerChromaManager:
                                         crc ^= buf_r[i]
                                     buf_r[89] = crc
                                     with d_lock:
-                                        if not self.running:
+                                        if not self.running or not self.enabled:
                                             break
                                         self.hid.HidD_SetFeature(dev.handle, cbuf_rows[r], 91)
+                                    last_sent_row_bytes[r] = r_bytes
                                     self.kbd_packet_count += 1
                                     has_drawn = True
                             if has_drawn:
                                 with d_lock:
-                                    if not self.running:
+                                    if not self.running or not self.enabled:
                                         break
                                     self.hid.HidD_SetFeature(dev.handle, cbuf_draw, 91)
                                 self.kbd_packet_count += 1
@@ -1212,7 +1231,7 @@ class RazerChromaManager:
                 try:
                     if is_kbd_blackout:
                         with d_lock:
-                            if not self.running:
+                            if not self.running or not self.enabled:
                                 break
                             self.hid.HidD_SetFeature(dev.handle, cbuf_kbd_off, 91)
                     else:
@@ -1220,7 +1239,7 @@ class RazerChromaManager:
                         rep_gen = _create_razer_report(0x0F, 0x02, 0x09, args_gen, txn=0x3F)
                         buf_gen = bytearray(91); buf_gen[1:] = rep_gen
                         with d_lock:
-                            if not self.running:
+                            if not self.running or not self.enabled:
                                 break
                             self.hid.HidD_SetFeature(dev.handle, (ctypes.c_char * 91).from_buffer(buf_gen), 91)
                 except Exception:
@@ -1229,15 +1248,24 @@ class RazerChromaManager:
     def toggle_enabled(self):
         """Toggle Razer hardware lighting on/off."""
         self.enabled = not self.enabled
+        with self._mouse_lock:
+            self._mouse_reset_epoch += 1
+            if not self.enabled:
+                for k in self._pending_mouse_beats:
+                    self._pending_mouse_beats[k] = False
+                self._pending_mouse_beat_colors = None
+        with self.lock:
+            self._kbd_reset_epoch += 1
+            devs = list(self.devices)
+
         if self.enabled:
             self._configure_devices()
             self._mouse_event.set()
         else:
             # Turn LEDs off immediately across all devices (blackout)
+            self.mouse_engine.flash_timer = 0.0
             self.last_mouse_color = (0, 0, 0)
             self.last_mouse_state = "DISABLED"
-            with self.lock:
-                devs = list(self.devices)
             if self.hid:
                 for d in devs:
                     try:
@@ -1245,7 +1273,14 @@ class RazerChromaManager:
                         rep_sblack = _create_razer_report(0x0F, 0x02, 0x09, [0x00, getattr(d, 'led_id', 0x04), 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=txn_off)
                         buf_sblack = bytearray(91); buf_sblack[1:] = rep_sblack
                         with getattr(d, "lock", self._hid_lock):
+                            if d.device_type == "mouse":
+                                time.sleep(0.004)
                             self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_sblack), 91)
+                            if d.device_type == "mouse" and getattr(d, "has_scroll_wheel", False):
+                                time.sleep(0.004)
+                                rep_sw_off = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
+                                buf_sw_off = bytearray(91); buf_sw_off[1:] = rep_sw_off
+                                self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_sw_off), 91)
                             if d.device_type == "keyboard":
                                 rep_off = _create_razer_report(0x0F, 0x02, 0x06, [0x00, getattr(d, 'led_id', 0x05), 0x00, 0x00, 0x00, 0x00], txn=txn_off)
                                 buf_off = bytearray(91); buf_off[1:] = rep_off
@@ -1286,13 +1321,19 @@ class RazerChromaManager:
 
         with self._hid_lock:
             with self.lock:
-                for d in self.devices:
-                    try:
+                old_devices = list(self.devices)
+                self.devices = []
+                self.device_count = 0
+            for d in old_devices:
+                try:
+                    with getattr(d, "lock", self._hid_lock):
                         if self.hid:
                             # Turn off LEDs cleanly with STATIC BLACK and restore Normal Mode
                             txn_off = 0x1F if d.device_type == "keyboard" else 0x3F
                             rep_sblack = _create_razer_report(0x0F, 0x02, 0x09, [0x00, getattr(d, 'led_id', 0x04), 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=txn_off)
                             buf_sblack = bytearray(91); buf_sblack[1:] = rep_sblack
+                            if d.device_type == "mouse":
+                                time.sleep(0.004)
                             self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_sblack), 91)
 
                             if d.device_type == "keyboard":
@@ -1309,7 +1350,5 @@ class RazerChromaManager:
                             self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_mode), 91)
                         if self.kernel32:
                             self.kernel32.CloseHandle(d.handle)
-                    except Exception:
-                        pass
-                self.devices = []
-                self.device_count = 0
+                except Exception:
+                    pass

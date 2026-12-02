@@ -697,3 +697,96 @@ class TestHardwareSynchronization(unittest.TestCase):
         finally:
             mgr.devices = []
             mgr.stop()
+
+    def test_razer_toggle_enabled_reilluminates_mouse_after_disable(self):
+        """Verify toggling Razer lighting off and back on re-sends identical active color instead of staying black."""
+        import time
+        from types import SimpleNamespace
+
+        with patch.object(RazerChromaManager, "refresh_devices", return_value=None):
+            mgr = RazerChromaManager()
+
+        try:
+            writes = []
+
+            class DummyHid:
+                def HidD_SetFeature(self, handle, cbuf, length):
+                    raw = bytes(cbuf)
+                    if handle == 101 and raw[7] == 0x0F and raw[8] == 0x02:
+                        writes.append((raw[15], raw[16], raw[17]))
+                    return 1
+
+            mgr.hid = DummyHid()
+            mgr.kernel32 = None
+            mgr.devices = [RazerDevice("Mock Viper", "mouse", "mock://mouse", 0x0078, 101)]
+            mgr.device_count = 1
+
+            vis = SimpleNamespace(solid_color_active=True, solid_color=(255, 0, 0), mode="Album Cover Art")
+            mgr.set_colors((255, 0, 0), (255, 0, 0), strobe_cut=False, visualizer=vis)
+            time.sleep(0.03)
+            self.assertEqual(writes[-1], (255, 0, 0))
+
+            # Disable -> cuts mouse to black
+            mgr.toggle_enabled()
+            self.assertFalse(mgr.enabled)
+            self.assertEqual(writes[-1], (0, 0, 0))
+
+            # Re-enable -> must re-send (255, 0, 0) even though color matches pre-disable state
+            writes.clear()
+            mgr.toggle_enabled()
+            self.assertTrue(mgr.enabled)
+            mgr.set_colors((255, 0, 0), (255, 0, 0), strobe_cut=False, visualizer=vis)
+            time.sleep(0.04)
+            self.assertIn((255, 0, 0), writes, f"Mouse remained black after toggle re-enable: {writes}")
+        finally:
+            mgr.devices = []
+            mgr.stop()
+
+    def test_mouse_flash_timer_exact_expiry_and_palette_cycling(self):
+        """Verify flash_timer cuts to black immediately when remaining <= dt and fallback cycles palette colors."""
+        from razer_chroma import MouseLightingEngine
+        import config
+        import time
+
+        eng = MouseLightingEngine()
+        vis = {
+            "mode": config.MODE_COLORS_2_0,
+            "palette_colors": [(255, 0, 0), (0, 255, 0), (0, 0, 255)],
+        }
+
+        # Beat 1 with black screen colors -> picks palette[0]
+        c1 = eng.generate_color(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis)
+        self.assertEqual(c1, (255, 0, 0))
+
+        # Remaining timer <= dt must expire immediately to (0, 0, 0) without 1-frame bleed
+        eng.flash_timer = 0.004
+        c_exp = eng.generate_color(0.016, (255, 0, 0), (255, 0, 0), strobe_cut=True, audio_state={"is_kick": False}, vis_state=vis)
+        self.assertEqual(c_exp, (0, 0, 0))
+
+        # Beat 2 with black screen colors -> cycles to palette[1] instead of repeating palette[0]
+        time.sleep(0.065)
+        c2 = eng.generate_color(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis)
+        self.assertEqual(c2, (0, 255, 0))
+
+    def test_visualizer_multi_pulse_burst_delivers_all_peripheral_pulses(self):
+        """Verify 3-pulse burst train in Psycho Overdrive delivers all 3 distinct ON pulses to peripherals."""
+        from visualizer import VisualizerEngine
+        import config
+        import time
+
+        vis = VisualizerEngine(1920, 1080)
+        vis.set_mode(config.MODE_PSYCHO_OVERDRIVE)
+        vis.update(0.016, {"is_kick": True, "total_level": 0.9, "raw_peak": 0.9})
+
+        seen_on = 0
+        was_on = False
+        for _ in range(16):  # ~256ms across 3 ON/OFF burst cycles
+            c_l, c_r, st = vis.get_peripheral_colors()
+            is_on = max(c_l) > 0
+            if is_on and not was_on:
+                seen_on += 1
+            was_on = is_on
+            time.sleep(0.016)
+            vis.update(0.016, {"is_kick": False, "total_level": 0.5, "raw_peak": 0.5})
+
+        self.assertEqual(seen_on, 3, f"Expected all 3 burst pulses on peripherals, saw {seen_on}")

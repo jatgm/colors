@@ -919,6 +919,10 @@ class VisualizerEngine:
                 self.burst_is_on = not self.burst_is_on
                 if self.burst_is_on:
                     self.peripheral_flash_id += 1
+                    self.peripheral_flash_until = max(
+                        self.peripheral_flash_until,
+                        time.perf_counter() + self.burst_period + 0.025,
+                    )
                 else:
                     self.burst_remaining -= 1
                     if self.burst_remaining <= 0:

@@ -604,6 +604,11 @@ class HUD:
         elif self.btn_lenovo.collidepoint(pos):
             if lenovo_mgr is not None:
                 lenovo_mgr.toggle_enabled()
+                if hasattr(self, "chroma_logs"):
+                    t_now = time.time()
+                    ts = time.strftime("%H:%M:%S", time.localtime(t_now)) + f".{int((t_now % 1) * 1000):03d}"
+                    state_str = "ENABLED" if lenovo_mgr.enabled else "DISABLED"
+                    self.chroma_logs.append(f"[{ts}] [LEGION] Desktop RGB toggled {state_str}")
             return True
 
         return False
@@ -2509,20 +2514,15 @@ class HUD:
             pygame.draw.rect(c_surf, (255, 255, 255), (hw_rect.x + 8, hw_rect.y + 6, 12, 12), width=1, border_radius=2)
 
             en_txt = "ONLINE" if is_en else "OFF"
-            m_str1 = f"MOUSE: {m_name} [{en_txt}] | State: {m_state} | Active LED: {m_hex} ({m_col[0]},{m_col[1]},{m_col[2]}) | Dispatched: {m_pkts:,} HID pkts"
-            m_surf = self.font_tiny.render(m_str1, True, (210, 230, 250))
-            c_surf.blit(m_surf, (hw_rect.x + 26, hw_rect.y + 4))
-            left_hw_end = hw_rect.x + 26 + m_surf.get_width() + 12
+            m_str_full = f"MOUSE: {m_name} [{en_txt}] | State: {m_state} | Active LED: {m_hex} ({m_col[0]},{m_col[1]},{m_col[2]}) | Dispatched: {m_pkts:,} HID pkts"
+            m_str_compact = f"MOUSE: {m_name} [{en_txt}] | {m_state} | {m_hex} | {m_pkts:,} pkts"
 
-            right_hw_x = hw_rect.right - 8
+            k_surf = None
             if k_name and k_name != "None":
                 k_str = f"KBD: {k_name} ({k_pkts:,} pkts)"
                 k_surf = self.font_tiny.render(k_str, True, (130, 175, 215))
-                if right_hw_x - k_surf.get_width() > left_hw_end:
-                    right_hw_x -= k_surf.get_width()
-                    c_surf.blit(k_surf, (right_hw_x, hw_rect.y + 4))
-                    right_hw_x -= 12
 
+            l_surf = None
             if l_telem and l_telem.get("connected"):
                 l_en = "ON" if l_telem.get("enabled", True) else "OFF"
                 l_col = l_telem.get("color", (0, 0, 0))
@@ -2530,8 +2530,27 @@ class HUD:
                 l_pkts = l_telem.get("packets", 0)
                 l_str = f"PC: [{l_en}] {l_hex} ({l_pkts:,} pkts)"
                 l_surf = self.font_tiny.render(l_str, True, (0, 190, 255))
-                if right_hw_x - l_surf.get_width() > left_hw_end:
-                    c_surf.blit(l_surf, (right_hw_x - l_surf.get_width(), hw_rect.y + 4))
+
+            right_reserved = (k_surf.get_width() + 12 if k_surf else 0) + (l_surf.get_width() + 12 if l_surf else 0)
+            avail_left = hw_rect.width - 34 - right_reserved
+            m_surf = self.font_tiny.render(m_str_full, True, (210, 230, 250))
+            if m_surf.get_width() > avail_left:
+                m_surf = self.font_tiny.render(m_str_compact, True, (210, 230, 250))
+            if k_surf is not None and m_surf.get_width() > avail_left and l_surf is not None:
+                k_surf = self.font_tiny.render(f"KBD: {k_pkts:,} pkts", True, (130, 175, 215))
+                l_surf = self.font_tiny.render(f"PC:[{l_en}] {l_hex} ({l_pkts:,})", True, (0, 190, 255))
+
+            c_surf.blit(m_surf, (hw_rect.x + 26, hw_rect.y + 4))
+            left_hw_end = hw_rect.x + 26 + m_surf.get_width() + 10
+
+            right_hw_x = hw_rect.right - 8
+            if k_surf is not None and (right_hw_x - k_surf.get_width() > left_hw_end):
+                right_hw_x -= k_surf.get_width()
+                c_surf.blit(k_surf, (right_hw_x, hw_rect.y + 4))
+                right_hw_x -= 12
+
+            if l_surf is not None and (right_hw_x - l_surf.get_width() > left_hw_end):
+                c_surf.blit(l_surf, (right_hw_x - l_surf.get_width(), hw_rect.y + 4))
         elif l_telem and l_telem.get("connected"):
             l_col = l_telem.get("color", (0, 0, 0))
             l_hex = f"#{int(l_col[0]):02X}{int(l_col[1]):02X}{int(l_col[2]):02X}"

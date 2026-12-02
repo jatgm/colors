@@ -303,21 +303,34 @@ class ColorsApp:
                         self.client_last_sync_time = now
 
                         # Process beat trigger events
+                        any_kick = False
+                        any_snare = False
+                        any_hihat = False
+                        any_drop = False
                         for pkt in incoming_packets:
                             if pkt.get("is_drop"):
                                 self.visualizer.trigger_drop()
+                                any_drop = True
                             if pkt.get("is_kick"):
                                 self.visualizer.trigger_kick()
+                                any_kick = True
                             if pkt.get("is_snare"):
                                 self.visualizer.trigger_snare()
+                                any_snare = True
                             if pkt.get("is_hihat"):
                                 self.visualizer.trigger_hihat()
+                                any_hihat = True
 
                         # Apply newest full frame synchronization state from host
                         last_pkt = incoming_packets[-1]
                         self.visualizer.apply_sync_packet(last_pkt)
 
-                        # Update client audio state for HUD rendering
+                        # Update client audio state for HUD meters & hardware beat latching
+                        self.client_audio_state["is_kick"] = any_kick
+                        self.client_audio_state["is_snare"] = any_snare
+                        self.client_audio_state["is_hihat"] = any_hihat
+                        self.client_audio_state["is_drop"] = any_drop
+                        self.client_audio_state["is_paused"] = bool(last_pkt.get("is_paused", False))
                         self.client_audio_state["bpm"] = last_pkt.get("bpm", 0.0)
                         self.client_audio_state["bass_level"] = last_pkt.get("bass_level", 0.0)
                         self.client_audio_state["mid_level"] = last_pkt.get("mid_level", 0.0)
@@ -328,6 +341,10 @@ class ColorsApp:
                             self.client_audio_state["spectrum_bars"] = np.array(bars, dtype=np.float32)
 
                     else:
+                        self.client_audio_state["is_kick"] = False
+                        self.client_audio_state["is_snare"] = False
+                        self.client_audio_state["is_hihat"] = False
+                        self.client_audio_state["is_drop"] = False
                         # Smooth decay fallback if stream paused or packet delayed
                         if now - self.client_last_sync_time > 0.035:
                             self.visualizer.update_client_fallback(dt)

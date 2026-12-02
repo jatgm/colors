@@ -827,6 +827,218 @@ class TestHardwareSyncWithAlbumArt(unittest.TestCase):
         hud._render_console_log(screen, {"total_level": 0.5, "bpm": 128.0}, self.vis, razer_mgr=self.razer, lenovo_mgr=self.lenovo)
         self.assertIsNotNone(hud.console_rect)
 
+    def test_lenovo_album_art_immediate_blackout_on_pause(self):
+        """Verify Album Art active strobe cuts immediately to blackout on sudden pause (even when strobe_cut=False)."""
+        from lenovo_legion import LegionLightingEngine
+        import config
+
+        self.vis.set_mode(config.MODE_ALBUM_ART)
+        eng = LegionLightingEngine()
+
+        # Frame 0: Kick triggers 80ms flash window
+        audio_kick = {"total_level": 0.85, "bass_level": 0.9, "raw_peak": 0.85, "is_kick": True, "is_paused": False}
+        self.vis.update(0.016, audio_kick)
+        cl, cr, st = self.vis.get_peripheral_colors()
+        vs_on = {
+            "mode": self.vis.mode,
+            "safe_mode": self.vis.safe_mode,
+            "kick_intensity": self.vis.kick_intensity,
+            "snare_intensity": self.vis.snare_intensity,
+            "palette_colors": list(self.vis.palette_colors),
+            "solid_color_active": self.vis.solid_color_active,
+            "solid_color": self.vis.solid_color,
+            "flash_id": self.vis.peripheral_flash_id,
+            "burst_remaining": self.vis.burst_remaining,
+            "burst_is_on": self.vis.burst_is_on,
+            "is_audio_silent": self.vis.is_audio_silent,
+            "is_paused": self.vis.is_paused,
+        }
+        c1_on, c2_on, _ = eng.generate_colors(0.016, cl, cr, st, audio_state=audio_kick, vis_state=vs_on)
+        self.assertGreater(max(c1_on), 0)
+
+        # Frame 1 (16ms later): Immediate pause -> Visualizer returns (0,0,0), (0,0,0), False
+        audio_pause = {"total_level": 0.0, "bass_level": 0.0, "raw_peak": 0.0, "is_kick": False, "is_paused": True}
+        self.vis.update(0.016, audio_pause)
+        cl_p, cr_p, st_p = self.vis.get_peripheral_colors()
+        self.assertEqual(cl_p, (0, 0, 0))
+        self.assertFalse(st_p)
+
+        vs_off = dict(vs_on)
+        vs_off.update({
+            "kick_intensity": self.vis.kick_intensity,
+            "flash_id": self.vis.peripheral_flash_id,
+            "burst_remaining": self.vis.burst_remaining,
+            "burst_is_on": self.vis.burst_is_on,
+            "is_audio_silent": self.vis.is_audio_silent,
+            "is_paused": self.vis.is_paused,
+        })
+        c1_off, c2_off, _ = eng.generate_colors(0.016, cl_p, cr_p, st_p, audio_state=audio_pause, vis_state=vs_off)
+        self.assertEqual(c1_off, (0, 0, 0))
+        self.assertEqual(c2_off, (0, 0, 0))
+        self.assertEqual(eng.flash_timer, 0.0)
+
+    def test_lenovo_bass_only_gates_snare_and_hihat(self):
+        """Verify MODE_BASS_ONLY ignores snares and hi-hats while flashing on kicks and 808s."""
+        from lenovo_legion import LegionLightingEngine
+        import config
+
+        eng = LegionLightingEngine()
+        vs_bass = {"mode": config.MODE_BASS_ONLY, "safe_mode": False, "palette_colors": [(255, 0, 80)]}
+
+        # Snare only -> must remain blackout
+        c1, c2, _ = eng.generate_colors(
+            0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True,
+            audio_state={"is_kick": False, "is_snare": True, "is_hihat": True}, vis_state=vs_bass
+        )
+        self.assertEqual((c1, c2), ((0, 0, 0), (0, 0, 0)))
+
+        # 808 hit -> must flash
+        c1_b, c2_b, _ = eng.generate_colors(
+            0.016, (255, 0, 80), (255, 0, 80), strobe_cut=True,
+            audio_state={"is_kick": False, "is_808": True, "is_snare": False}, vis_state=vs_bass
+        )
+        self.assertGreater(max(c1_b), 0)
+        self.assertGreater(max(c2_b), 0)
+
+    def test_lenovo_failed_hid_write_and_t550_protocol_details(self):
+        """Verify failed HidD_SetFeature does not inflate packet_count, 0x04 zone is covered, and 0xC955 omits 0x2D."""
+        from unittest.mock import patch
+        from lenovo_legion import LenovoLegionManager, LENOVO_VID, ZONE_LOGO_ALT, CMD_APPLY_SECONDARY
+        import ctypes
+
+        with patch.object(LenovoLegionManager, "_connect", return_value=None):
+            mgr = LenovoLegionManager()
+
+        try:
+            writes = []
+
+            class FailingHid:
+                def HidD_SetFeature(self, handle, ref, length):
+                    raw = bytes((ctypes.c_uint8 * length).from_address(ctypes.addressof(ref._obj)))
+                    writes.append((raw[1], raw[2]))
+                    return 0
+
+            mgr.hid = FailingHid()
+            mgr.kernel32 = None
+            mgr.handle = 999
+            mgr.vendor_id = LENOVO_VID
+            mgr.product_id = 0xC955
+            mgr._use_gigabyte_protocol = False
+            mgr.connected = True
+
+            self.assertIn(ZONE_LOGO_ALT, mgr.native_pkts)
+            mgr._transmit_current_packets(force_send=True)
+            self.assertEqual(mgr.packet_count, 0)
+            self.assertIn(ZONE_LOGO_ALT, [w[0] for w in writes])
+            self.assertNotIn(CMD_APPLY_SECONDARY, [w[0] for w in writes])
+        finally:
+            mgr.connected = False
+            mgr.handle = None
+            mgr.stop()
+
+    def test_lenovo_concurrent_toggle_off_keeps_disabled_state(self):
+        """Verify rapid strobe frames followed by toggle_enabled() off never clobber DISABLED/OFF state."""
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from lenovo_legion import LenovoLegionManager, LENOVO_VID, ZONE_CPU_COOLER, EFFECT_OFF
+        import config
+        import ctypes
+
+        with patch.object(LenovoLegionManager, "_connect", return_value=None):
+            mgr = LenovoLegionManager()
+
+        try:
+            class DummyHid:
+                def HidD_SetFeature(self, handle, ref, length):
+                    return 1
+
+            mgr.hid = DummyHid()
+            mgr.kernel32 = None
+            mgr.handle = 555
+            mgr.vendor_id = LENOVO_VID
+            mgr.product_id = 0xC955
+            mgr._use_gigabyte_protocol = False
+            mgr.connected = True
+
+            vis = SimpleNamespace(
+                kick_intensity=1.0, snare_intensity=0.0, palette_colors=[(255, 0, 80)],
+                solid_color_active=False, solid_color=(255, 0, 0), safe_mode=False,
+                mode=config.MODE_ALBUM_ART, peripheral_flash_id=1, burst_remaining=0,
+                burst_is_on=True, is_audio_silent=False, is_paused=False,
+            )
+
+            for i in range(10):
+                vis.peripheral_flash_id = i + 1
+                mgr.set_colors((255, 0, 80), (0, 220, 255), strobe_cut=True, audio_state={"is_kick": True}, visualizer=vis)
+            self.assertFalse(mgr.toggle_enabled())
+            time.sleep(0.05)
+
+            self.assertEqual(mgr.last_color, (0, 0, 0))
+            self.assertEqual(mgr.last_state, "DISABLED")
+            self.assertEqual(mgr.native_pkts[ZONE_CPU_COOLER].effect_cmd, EFFECT_OFF)
+        finally:
+            mgr.connected = False
+            mgr.handle = None
+            mgr.stop()
+
+    def test_hud_console_renders_all_three_hardware_telemetry_1280x720(self):
+        """Verify HUD console at 1280x720 fits Mouse, Keyboard, and Legion PC telemetry without dropping PC."""
+        from unittest.mock import MagicMock
+        from hud import HUD
+
+        hud = HUD(1280, 720)
+        screen = pygame.Surface((1280, 720))
+        hud.warning_dismissed = True
+        hud.show_console = True
+
+        mock_razer = MagicMock()
+        mock_razer.device_count = 2
+        mock_razer.enabled = True
+        mock_razer.get_mouse_telemetry.return_value = {
+            "connected": True,
+            "name": "Razer Viper",
+            "enabled": True,
+            "color": (255, 0, 80),
+            "state": "KICK IMPACT",
+            "packets": 1234,
+            "kbd_name": "Razer Huntsman Elite",
+            "kbd_packets": 5678,
+        }
+        mock_lenovo = MagicMock()
+        mock_lenovo.get_telemetry.return_value = {
+            "connected": True,
+            "enabled": True,
+            "name": "Lenovo Legion RGB",
+            "color": (255, 0, 80),
+            "state": "KICK IMPACT",
+            "packets": 420,
+        }
+
+        rendered_widths = {}
+        orig_font = hud.font_tiny
+
+        class FontProxy:
+            def render(self, text, aa, col, *args, **kwargs):
+                surf = orig_font.render(text, aa, col, *args, **kwargs)
+                rendered_widths[text] = surf.get_width()
+                return surf
+
+            def __getattr__(self, item):
+                return getattr(orig_font, item)
+
+        hud.font_tiny = FontProxy()
+        try:
+            hud._render_console_log(screen, {"total_level": 0.5, "bpm": 128.0}, self.vis, razer_mgr=mock_razer, lenovo_mgr=mock_lenovo)
+        finally:
+            hud.font_tiny = orig_font
+        mouse_texts = [t for t in rendered_widths if t.startswith("MOUSE:")]
+        kbd_texts = [t for t in rendered_widths if t.startswith("KBD:")]
+        pc_texts = [t for t in rendered_widths if t.startswith("PC:")]
+        self.assertTrue(mouse_texts and kbd_texts and pc_texts, f"Missing telemetry text: {list(rendered_widths)}")
+        hw_w = min(1320, 1280 - 24) - 24
+        needed = 26 + rendered_widths[mouse_texts[-1]] + 10 + rendered_widths[kbd_texts[-1]] + 12 + rendered_widths[pc_texts[-1]] + 8
+        self.assertLess(needed, hw_w, f"Hardware strip overflowed {hw_w}px (needed {needed}px)")
+
 
 if __name__ == "__main__":
     unittest.main()

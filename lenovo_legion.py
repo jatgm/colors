@@ -1,22 +1,23 @@
 """
 Lenovo Legion Gaming Desktop RGB Synchronization.
-Supports Lenovo Legion PCs (e.g. Legion T5 28IMB05 / T550, T730, T530, etc.)
+Supports Lenovo Legion PCs (e.g. Legion T5 28IMB05 / T550, T730, T530, T750, etc.)
 equipped with ITE 8297 / IT8233 USB RGB controllers (VID 0x17EF / 0x048D, PID 0xC955 / 0x8297)
 via direct Win32 USB HID Feature Reports (zero external dependencies).
 
 Unified Dual-Protocol Architecture:
-1. Native Lenovo Vantage Desktop Protocol:
-   - Zone 1: Front Legion "Y" Logo (Monochromatic Blue)
-   - Zone 2: Front Bezel / Accents (Monochromatic Blue)
+1. Native Lenovo Vantage Desktop Protocol (VID 0x17EF):
+   - Zone 0x01: Front Legion "Y" Logo (Monochromatic Blue)
+   - Zone 0x02: Front Bezel / Accents (Monochromatic Blue)
    - Zone 0x10: Front Bezel Accent / Logo (Alternate address)
    - Zone 0x11: Rear Exhaust Fan (Secondary RGB / Monochromatic)
    - Zone 0x12: CPU Cooler Fan / ARGB Header (Primary RGB)
    - Zone 0x13: Front Upper Intake Fan (Primary RGB / Monochromatic)
    - Zone 0x14: Front Lower Intake Fan (Secondary RGB / Monochromatic)
-   - Primary Apply: [0xCC, 0x28, 0x0F]
-   - Secondary Apply: [0xCC, 0x2D, 0x07]
+   - T550 Apply Mask:   [0xCC, 0x28, 0x06] (Zones 0x11 & 0x12)
+   - Primary Apply:     [0xCC, 0x28, 0x0F]
+   - Secondary Apply:   [0xCC, 0x2D, 0x07]
 
-2. ITE IT8297 Direct Hardware Register & ARGB Streaming Protocol:
+2. ITE IT8297 Direct Hardware Register & ARGB Streaming Protocol (VID 0x048D / PID 0x8297, 0x5702):
    - Startup initialization sequence:
      [0xCC, 0x60] (CMD_INIT)
      [0xCC, 0x32, 0x00] (Disable internal MCU demo cycle)
@@ -42,6 +43,7 @@ import time
 import queue
 import threading
 import ctypes
+import config
 
 try:
     from ctypes import wintypes, Structure, c_uint8, c_uint, c_ushort
@@ -53,6 +55,7 @@ except ImportError:
 LENOVO_VID = 0x17EF
 ITE_VID = 0x048D
 KNOWN_PIDS = (0xC955, 0x8297, 0x5702, 0xC968, 0xC977, 0xC978, 0xC987, 0xC988)
+GIGABYTE_PROTOCOL_PIDS = (0x8297, 0x5702)
 
 # HID Usages for ITE 8297 lighting feature report
 RGB_USAGE_PAGE = 0xFF89
@@ -65,6 +68,7 @@ CMD_INIT = 0x60
 CMD_APPLY_PRIMARY = 0x28
 CMD_APPLY_SECONDARY = 0x2D
 CMD_APPLY_GLOBAL = 0xFF
+CMD_APPLY_T550_MASK = 0x06
 
 # Effect Commands
 EFFECT_OFF = 0
@@ -86,6 +90,17 @@ ALL_NATIVE_ZONES = (
     ZONE_FRONT_ACCENT,
     ZONE_REAR_FAN,
     ZONE_CPU_COOLER,
+    ZONE_FRONT_UPPER,
+    ZONE_FRONT_LOWER,
+)
+
+# Priority order: update T550 fan zones first for minimal strobe latency
+TX_NATIVE_ZONE_ORDER = (
+    ZONE_REAR_FAN,
+    ZONE_CPU_COOLER,
+    ZONE_LOGO,
+    ZONE_FRONT_BEZEL,
+    ZONE_FRONT_ACCENT,
     ZONE_FRONT_UPPER,
     ZONE_FRONT_LOWER,
 )
@@ -216,6 +231,209 @@ if wintypes:
         ]
 
 
+class LegionLightingEngine:
+    """
+    Audio-reactive strobe and lighting engine for Lenovo Legion gaming desktops.
+    Synchronizes chassis, logo, and fan RGB zones with kicks, 808s, drops, snares,
+    and burst trains with crisp on/off blackout cuts matching the room LED lights.
+    """
+
+    def __init__(self):
+        self.last_kick_time = 0.0
+        self.last_snare_time = 0.0
+        self.flash_timer = 0.0
+        self.flash_duration = 0.0
+        self.flash_color1 = (0, 0, 0)
+        self.flash_color2 = (0, 0, 0)
+        self.prev_kick_int = 0.0
+        self.prev_snare_int = 0.0
+        self.last_state = "IDLE"
+        self._last_flash_id = None
+        self._palette_cycle_idx = 0
+
+    @staticmethod
+    def boost_color(rgb):
+        """Color booster for smooth rave transitions."""
+        r, g, b = rgb
+        max_c = max(r, g, b)
+        if max_c <= 0:
+            return (0, 0, 0)
+        norm = max_c / 255.0
+        target_max = 60 + int(norm * 195)
+        scale = target_max / max(1, max_c)
+        return (min(255, int(r * scale)), min(255, int(g * scale)), min(255, int(b * scale)))
+
+    @staticmethod
+    def _scale_peak(rgb):
+        r, g, b = rgb
+        max_c = max(r, g, b)
+        if max_c <= 0:
+            return (0, 0, 0)
+        scale = 255.0 / max_c
+        return (
+            min(255, int(round(r * scale))),
+            min(255, int(round(g * scale))),
+            min(255, int(round(b * scale))),
+        )
+
+    def generate_colors(self, dt, col_left, col_right, strobe_cut=True, audio_state=None, is_dual=False, vis_state=None, flash_id=None):
+        """
+        Compute target (rgb1, rgb2, is_full_brilliance) for Lenovo Legion zones.
+        Returns ((r1, g1, b1), (r2, g2, b2), full_brilliance: bool).
+        """
+        # 1. Solid Color Mode Override
+        if vis_state and vis_state.get("solid_color_active"):
+            solid_rgb = tuple(max(0, min(255, int(v))) for v in vis_state.get("solid_color", (255, 0, 0))[:3])
+            self.flash_timer = 0.0
+            self.last_state = "SOLID COLOR" if max(solid_rgb) > 0 else "BLACKOUT"
+            return solid_rgb, solid_rgb, True
+
+        # 2. Legacy direct API call without visualizer/audio/flash_id context
+        if vis_state is None and audio_state is None and flash_id is None:
+            self.flash_timer = 0.0
+            if max(col_left) == 0 and max(col_right) == 0:
+                self.last_state = "OFF-BEAT BLACKOUT"
+                return (0, 0, 0), (0, 0, 0), strobe_cut
+            if strobe_cut:
+                self.last_state = "FLASH"
+                return col_left, col_right, True
+            self.last_state = "SMOOTH GLOW"
+            return self.boost_color(col_left), self.boost_color(col_right), False
+
+        now = time.perf_counter()
+        m_mode = vis_state.get("mode", "") if vis_state else ""
+        safe_mode = bool(vis_state and vis_state.get("safe_mode", False))
+
+        is_smooth_mode = (
+            safe_mode
+            or m_mode in (
+                getattr(config, "MODE_SMOOTH_PULSE", "Smooth Rave Pulse"),
+                "MODE_SMOOTH_PULSE",
+                "Smooth Rave Pulse",
+            )
+        )
+        is_strobe_mode = (not is_smooth_mode) or strobe_cut
+
+        # 3. Smooth Rave / Safe Glow mode (non-strobe)
+        if not is_strobe_mode:
+            self.flash_timer = 0.0
+            if max(col_left) == 0 and max(col_right) == 0:
+                self.last_state = "OFF-BEAT BLACKOUT"
+                return (0, 0, 0), (0, 0, 0), False
+            self.last_state = "SMOOTH GLOW"
+            return self.boost_color(col_left), self.boost_color(col_right), False
+
+        # 4. Strobe Mode (including Album Cover Art, colors2.0, colors1.0, Overdrive, Bass Only, Red Only, Spectrum, etc.)
+        eff_flash_id = flash_id if flash_id is not None else (vis_state.get("flash_id") if vis_state else None)
+        is_new_flash_id = (eff_flash_id is not None and eff_flash_id != self._last_flash_id)
+        if eff_flash_id is not None:
+            self._last_flash_id = eff_flash_id
+
+        is_kick = bool(audio_state and (audio_state.get("is_kick", False) or audio_state.get("is_drop", False)))
+        is_drop = bool(audio_state and audio_state.get("is_drop", False))
+        kick_int = float(vis_state.get("kick_intensity", 0.0) if vis_state else 0.0)
+        is_snare = bool(audio_state and audio_state.get("is_snare", False))
+        snare_int = float(vis_state.get("snare_intensity", 0.0) if vis_state else 0.0)
+        is_808 = bool(audio_state and audio_state.get("is_808", False))
+        is_hihat = bool(audio_state and audio_state.get("is_hihat", False))
+
+        is_kick_attack = bool(kick_int > 0.65 and kick_int > self.prev_kick_int + 0.15)
+        is_snare_attack = bool(snare_int > 0.65 and snare_int > self.prev_snare_int + 0.15)
+        self.prev_kick_int = kick_int
+        self.prev_snare_int = snare_int
+
+        burst_chopped_off = bool(
+            vis_state is not None
+            and vis_state.get("burst_remaining", 0) > 0
+            and not vis_state.get("burst_is_on", True)
+        )
+        is_chopped_off = burst_chopped_off or (max(col_left) == 0 and max(col_right) == 0 and strobe_cut)
+
+        if burst_chopped_off:
+            self.flash_timer = 0.0
+            self.last_state = "OFF-BEAT BLACKOUT"
+            return (0, 0, 0), (0, 0, 0), True
+
+        is_burst_pulse = bool(is_new_flash_id and not is_chopped_off and (max(col_left) > 30 or max(col_right) > 30 or audio_state is None))
+        kick_hit = is_kick or is_808 or is_kick_attack or (is_burst_pulse and not is_snare and not is_hihat)
+        snare_hit = is_snare or is_snare_attack
+
+        palette = vis_state.get("palette_colors", []) if vis_state else []
+        valid_palette_cols = [pc for pc in palette if max(pc) > 30] if palette else []
+
+        def _pick_pair(fallback=(0, 240, 255)):
+            if m_mode in (getattr(config, "MODE_RED_ONLY", "[RED] Red Only"), "MODE_RED_ONLY", "[RED] Red Only"):
+                return (255, 0, 0), (255, 0, 0)
+            if m_mode in (getattr(config, "MODE_MONOCHROME", "Monochrome Blitz"), "MODE_MONOCHROME", "Monochrome Blitz"):
+                return (255, 255, 255), (255, 255, 255)
+
+            has_l = max(col_left) > 30
+            has_r = max(col_right) > 30
+            if has_l and has_r:
+                return self._scale_peak(col_left), self._scale_peak(col_right)
+            if has_l:
+                sc = self._scale_peak(col_left)
+                return sc, sc
+            if has_r:
+                sc = self._scale_peak(col_right)
+                return sc, sc
+            if valid_palette_cols:
+                idx = self._palette_cycle_idx % len(valid_palette_cols)
+                self._palette_cycle_idx = (idx + 1) % len(valid_palette_cols)
+                sc = self._scale_peak(valid_palette_cols[idx])
+                return sc, sc
+            return fallback, fallback
+
+        new_flash = False
+        if kick_hit and not is_chopped_off and (is_burst_pulse or (now - self.last_kick_time >= 0.060)):
+            self.last_kick_time = now
+            self.flash_color1, self.flash_color2 = _pick_pair(fallback=(0, 240, 255))
+            self.flash_duration = 0.090 if is_drop else 0.080
+            self.flash_timer = self.flash_duration
+            self.last_state = "DROP BLAST" if is_drop else "KICK IMPACT"
+            new_flash = True
+        elif snare_hit and not is_chopped_off and (now - self.last_snare_time >= 0.070):
+            self.last_snare_time = now
+            self.flash_color1, self.flash_color2 = _pick_pair(fallback=(255, 80, 220))
+            self.flash_duration = 0.065
+            self.flash_timer = self.flash_duration
+            self.last_state = "SNARE ACCENT"
+            new_flash = True
+
+        is_hihat_allowed = m_mode not in (
+            getattr(config, "MODE_STROBE_2_0", "colors2.0"),
+            getattr(config, "MODE_COLORS_2_0", "colors2.0"),
+            getattr(config, "MODE_BASS_ONLY", "[BASS] Bass Only"),
+            "colors2.0",
+            "MODE_STROBE_2_0",
+            "MODE_BASS_ONLY",
+            "[BASS] Bass Only",
+        )
+        if not new_flash and not is_chopped_off and is_hihat and is_hihat_allowed and self.flash_timer <= 0.0:
+            self.flash_color1, self.flash_color2 = _pick_pair(fallback=(220, 245, 255))
+            self.flash_duration = 0.045
+            self.flash_timer = self.flash_duration
+            self.last_state = "HIHAT PULSE"
+            new_flash = True
+
+        if new_flash:
+            return self.flash_color1, self.flash_color2, True
+
+        if is_chopped_off:
+            self.flash_timer = 0.0
+            self.last_state = "OFF-BEAT BLACKOUT"
+            return (0, 0, 0), (0, 0, 0), True
+
+        if self.flash_timer > 0.0:
+            self.flash_timer -= dt
+            if self.flash_timer > 0.0:
+                return self.flash_color1, self.flash_color2, True
+            self.flash_timer = 0.0
+
+        self.last_state = "OFF-BEAT BLACKOUT"
+        return (0, 0, 0), (0, 0, 0), True
+
+
 class LenovoLegionManager:
     """Manages Lenovo Legion desktop motherboard, fans, cooler, and case RGB lighting."""
 
@@ -225,10 +443,33 @@ class LenovoLegionManager:
         self.device_name = "Lenovo Legion RGB"
         self.device_path = None
         self.handle = None
+        self.vendor_id = 0
+        self.product_id = 0
+        self._use_gigabyte_protocol = False
+
+        self.engine = LegionLightingEngine()
+        self.packet_count = 0
+        self.last_color = (0, 0, 0)
+        self.last_state = "IDLE"
 
         self.color_queue = queue.Queue(maxsize=3)
         self.running = True
         self.lock = threading.Lock()
+        self._hid_io_lock = threading.Lock()
+
+        # Event-driven strobe state with latched beat accumulation
+        self._state_lock = threading.Lock()
+        self._wake_event = threading.Event()
+        self._latest_target = None
+        self._reset_epoch = 0
+        self._pending_beats = {
+            "is_kick": False,
+            "is_808": False,
+            "is_snare": False,
+            "is_hihat": False,
+            "is_drop": False,
+        }
+        self._pending_beat_colors = None
 
         # Win32 API
         self.setupapi = None
@@ -237,6 +478,7 @@ class LenovoLegionManager:
 
         # Pre-allocated Native Lenovo buffers & structs (Zones 1, 2, 0x10, 0x11, 0x12, 0x13, 0x14)
         self.native_pkts = {}
+        self.apply_t550_buf = None
         self.apply_primary_buf = None
         self.apply_secondary_buf = None
 
@@ -249,7 +491,7 @@ class LenovoLegionManager:
         # Pre-allocated Global MCU Apply packet [0xCC, 0x28, 0xFF]
         self.apply_global_buf = None
 
-        # Pre-allocated Startup Command packets
+        # Pre-allocated Startup Command packets (for generic ITE 8297 controllers)
         self.startup_bufs = []
 
         if sys.platform == "win32" and wintypes:
@@ -257,7 +499,7 @@ class LenovoLegionManager:
             self._preallocate_buffers()
             self._connect()
 
-        self.worker_thread = threading.Thread(target=self._worker_loop, daemon=True)
+        self.worker_thread = threading.Thread(target=self._worker_loop, daemon=True, name="LenovoLegionWorker")
         self.worker_thread.start()
 
     def _init_win32_api(self):
@@ -320,6 +562,11 @@ class LenovoLegionManager:
             self.native_pkts[z] = pz
 
         # Native Lenovo Applies
+        self.apply_t550_buf = (c_uint8 * REPORT_LEN)()
+        self.apply_t550_buf[0] = REPORT_ID
+        self.apply_t550_buf[1] = CMD_APPLY_PRIMARY
+        self.apply_t550_buf[2] = CMD_APPLY_T550_MASK
+
         self.apply_primary_buf = (c_uint8 * REPORT_LEN)()
         self.apply_primary_buf[0] = REPORT_ID
         self.apply_primary_buf[1] = CMD_APPLY_PRIMARY
@@ -363,7 +610,7 @@ class LenovoLegionManager:
         self.apply_global_buf[1] = CMD_APPLY_PRIMARY
         self.apply_global_buf[2] = CMD_APPLY_GLOBAL
 
-        # 5. Controller Startup & Unlock Sequence
+        # 5. Generic IT8297 Controller Startup & Unlock Sequence
         buf_init = (c_uint8 * REPORT_LEN)()
         buf_init[0] = REPORT_ID
         buf_init[1] = CMD_INIT
@@ -417,6 +664,8 @@ class LenovoLegionManager:
         iface.cbSize = ctypes.sizeof(SP_DEVICE_INTERFACE_DATA)
 
         found_path = None
+        found_vid = 0
+        found_pid = 0
 
         while self.setupapi.SetupDiEnumDeviceInterfaces(hdev, None, ctypes.byref(guid), idx, ctypes.byref(iface)):
             idx += 1
@@ -450,6 +699,8 @@ class LenovoLegionManager:
                                 # Look for the 64-byte lighting collection (UsagePage 0xFF89, Usage 0xCC)
                                 if caps.UsagePage == RGB_USAGE_PAGE and caps.Usage == RGB_USAGE:
                                     found_path = path
+                                    found_vid = vid
+                                    found_pid = pid
                             self.hid.HidD_FreePreparsedData(pp)
             except Exception:
                 pass
@@ -474,11 +725,16 @@ class LenovoLegionManager:
 
         self.handle = h_rw
         self.device_path = found_path
+        self.vendor_id = found_vid
+        self.product_id = found_pid
+        self._use_gigabyte_protocol = (found_vid == ITE_VID) or (found_pid in GIGABYTE_PROTOCOL_PIDS)
         self.connected = True
 
-        # Run hardware startup sequence (unlocks MCU from demo mode)
-        for s_buf in self.startup_bufs:
-            self.hid.HidD_SetFeature(self.handle, ctypes.byref(s_buf), REPORT_LEN)
+        # Only run generic IT8297 Gigabyte unlock commands on non-Lenovo-Vantage controllers;
+        # native Lenovo VID 0x17EF controllers use the native 0xCC zone protocol directly.
+        if self._use_gigabyte_protocol:
+            for s_buf in self.startup_bufs:
+                self.hid.HidD_SetFeature(self.handle, ctypes.byref(s_buf), REPORT_LEN)
 
         # Query hardware name
         get_buf = (c_uint8 * REPORT_LEN)()
@@ -494,27 +750,27 @@ class LenovoLegionManager:
             except Exception:
                 pass
 
+        # Initialize controller to clean pitch-black off state ready for strobe strikes
+        self._send_blackout()
+
     def _boost_color(self, rgb):
         """Color booster for smooth rave transitions."""
-        r, g, b = rgb
-        max_c = max(r, g, b)
-        if max_c <= 0:
-            return (0, 0, 0)
-        norm = max_c / 255.0
-        target_max = 60 + int(norm * 195)
-        scale = target_max / max(1, max_c)
-        return (min(255, int(r * scale)), min(255, int(g * scale)), min(255, int(b * scale)))
+        return LegionLightingEngine.boost_color(rgb)
 
-    def set_colors(self, rgb, secondary_rgb=None, strobe_cut=True):
-        """Push target colors to Lenovo Legion PC lighting (non-blocking).
+    def set_colors(self, rgb, secondary_rgb=None, strobe_cut=True, audio_state=None, is_dual=False, visualizer=None, flash_id=None):
+        """Push target colors and beat dynamics to Lenovo Legion PC lighting (non-blocking).
 
         Args:
             rgb: Primary (r, g, b) color tuple for fans and chassis.
             secondary_rgb: Optional secondary (r, g, b) color tuple for dual-zone fan effects.
                            If a boolean is passed here, it is treated as strobe_cut for backward compatibility.
             strobe_cut: True for hard beat flash & blackout cuts; False for boosted smooth transitions.
+            audio_state: Optional audio detector dict for zero-lag beat latching.
+            is_dual: Optional dual-monitor flag.
+            visualizer: Optional VisualizerEngine instance for mode, burst train, and solid color sync.
+            flash_id: Optional explicit flash edge ID.
         """
-        if not self.enabled or not self.connected:
+        if not self.enabled or not self.running:
             return
 
         if isinstance(secondary_rgb, bool):
@@ -524,7 +780,45 @@ class LenovoLegionManager:
         c1 = tuple(max(0, min(255, int(v))) for v in rgb[:3])
         c2 = tuple(max(0, min(255, int(v))) for v in secondary_rgb[:3]) if secondary_rgb is not None else c1
 
-        # Drain backlog so queue only ever holds the newest frame
+        vis_state = None
+        if visualizer is not None:
+            vis_state = {
+                "kick_intensity": getattr(visualizer, "kick_intensity", 0.0),
+                "snare_intensity": getattr(visualizer, "snare_intensity", 0.0),
+                "palette_colors": list(getattr(visualizer, "palette_colors", [])),
+                "solid_color_active": getattr(visualizer, "solid_color_active", False),
+                "solid_color": getattr(visualizer, "solid_color", (255, 0, 0)),
+                "safe_mode": getattr(visualizer, "safe_mode", False),
+                "mode": getattr(visualizer, "mode", ""),
+                "flash_id": getattr(visualizer, "peripheral_flash_id", flash_id),
+                "burst_remaining": getattr(visualizer, "burst_remaining", 0),
+                "burst_is_on": getattr(visualizer, "burst_is_on", True),
+            }
+
+        with self._state_lock:
+            has_beat_flag = False
+            if audio_state:
+                if audio_state.get("is_kick", False):
+                    self._pending_beats["is_kick"] = True
+                    has_beat_flag = True
+                if audio_state.get("is_808", False):
+                    self._pending_beats["is_808"] = True
+                    has_beat_flag = True
+                if audio_state.get("is_snare", False):
+                    self._pending_beats["is_snare"] = True
+                    has_beat_flag = True
+                if audio_state.get("is_hihat", False):
+                    self._pending_beats["is_hihat"] = True
+                    has_beat_flag = True
+                if audio_state.get("is_drop", False):
+                    self._pending_beats["is_drop"] = True
+                    has_beat_flag = True
+            if has_beat_flag and (max(c1) > 30 or max(c2) > 30):
+                self._pending_beat_colors = (c1, c2)
+            self._latest_target = (c1, c2, strobe_cut, is_dual, vis_state, flash_id)
+            self._wake_event.set()
+
+        # Keep color_queue populated for backward compatibility
         try:
             while True:
                 self.color_queue.get_nowait()
@@ -536,251 +830,227 @@ class LenovoLegionManager:
         except queue.Full:
             pass
 
+    def _update_packet_structs(self, target_rgb1, target_rgb2, full_brilliance=True):
+        """Update pre-allocated ctypes packet structs for both protocols."""
+        r1, g1, b1 = target_rgb1
+        r2, g2, b2 = target_rgb2
+        is_blackout = (max(r1, g1, b1) == 0 and max(r2, g2, b2) == 0)
+
+        if is_blackout:
+            for pz in self.native_pkts.values():
+                pz.effect_cmd = EFFECT_OFF
+                pz.speed = 1
+                pz.brightness = 0
+                pz.red = 0
+                pz.green = 0
+                pz.blue = 0
+
+            for pe in self.ite_effect_pkts.values():
+                pe.effect_type = EFFECT_OFF
+                pe.max_brightness = 0
+                pe.color0 = 0
+
+            for pr in self.ite_argb_pkts.values():
+                for i in range(19):
+                    pr.leds[i].r = 0
+                    pr.leds[i].g = 0
+                    pr.leds[i].b = 0
+            return True
+
+        if full_brilliance:
+            bright = 4
+            pct_bright = 100
+            mono_rgb = LENOVO_LOGO_BLUE
+            mono_bgr = 255 | (141 << 8) | (21 << 16)
+        else:
+            max_lum = max(r1, g1, b1, r2, g2, b2)
+            scale = max_lum / 255.0
+            bright = max(1, min(4, int(scale * 4) + (1 if scale > 0.05 else 0)))
+            pct_bright = max(5, min(100, int(scale * 100)))
+            mono_rgb = (
+                int(LENOVO_LOGO_BLUE[0] * scale),
+                int(LENOVO_LOGO_BLUE[1] * scale),
+                int(LENOVO_LOGO_BLUE[2] * scale),
+            )
+            mono_bgr = 255 | (141 << 8) | (21 << 16)
+
+        for z, pz in self.native_pkts.items():
+            if z in MONOCHROME_BLUE_ZONES:
+                zr, zg, zb = mono_rgb
+            elif z in (ZONE_CPU_COOLER, ZONE_FRONT_UPPER):
+                zr, zg, zb = (r1, g1, b1)
+            else:
+                zr, zg, zb = (r2, g2, b2)
+
+            pz.effect_cmd = EFFECT_STATIC
+            pz.brightness = bright
+            pz.speed = 1
+            pz.red = zr
+            pz.green = zg
+            pz.blue = zb
+
+        for hdr, pe in self.ite_effect_pkts.items():
+            pe.effect_type = EFFECT_STATIC
+            pe.max_brightness = pct_bright
+            if hdr == IT8297_HDR_BACK_IO:
+                pe.color0 = mono_bgr
+            elif hdr in (IT8297_HDR_CPU, IT8297_HDR_LED_C1C2, IT8297_HDR_D_LED1):
+                pe.color0 = b1 | (g1 << 8) | (r1 << 16)
+            else:
+                pe.color0 = b2 | (g2 << 8) | (r2 << 16)
+
+        pr1 = self.ite_argb_pkts.get(IT8297_HDR_ARGB1)
+        if pr1 is not None:
+            for i in range(19):
+                pr1.leds[i].r = r1
+                pr1.leds[i].g = g1
+                pr1.leds[i].b = b1
+
+        pr2 = self.ite_argb_pkts.get(IT8297_HDR_ARGB2)
+        if pr2 is not None:
+            for i in range(19):
+                pr2.leds[i].r = r2
+                pr2.leds[i].g = g2
+                pr2.leds[i].b = b2
+
+        return False
+
+    def _transmit_current_packets(self, force_send=False):
+        """Write pre-allocated packet structs to USB HID controller."""
+        try:
+            with self._hid_io_lock:
+                with self.lock:
+                    h = self.handle
+                    hid = self.hid
+                    is_connected = self.connected
+                    is_enabled = self.enabled
+                    use_gb = self._use_gigabyte_protocol
+
+                if not h or not hid or not is_connected:
+                    return False
+                if not force_send and not is_enabled:
+                    return False
+
+                # 1. T550 priority zones (0x11, 0x12) + T550 apply [0xCC, 0x28, 0x06] for <2ms fan response
+                for z in TX_NATIVE_ZONE_ORDER:
+                    pz = self.native_pkts.get(z)
+                    if pz is not None:
+                        hid.HidD_SetFeature(h, ctypes.byref(pz), REPORT_LEN)
+                        self.packet_count += 1
+                        if z == ZONE_CPU_COOLER and self.apply_t550_buf is not None:
+                            hid.HidD_SetFeature(h, ctypes.byref(self.apply_t550_buf), REPORT_LEN)
+                            self.packet_count += 1
+
+                if self.apply_primary_buf is not None:
+                    hid.HidD_SetFeature(h, ctypes.byref(self.apply_primary_buf), REPORT_LEN)
+                    self.packet_count += 1
+                if self.apply_secondary_buf is not None:
+                    hid.HidD_SetFeature(h, ctypes.byref(self.apply_secondary_buf), REPORT_LEN)
+                    self.packet_count += 1
+
+                # 2. Gigabyte / Generic IT8297 direct headers (only on non-Lenovo-Vantage controllers)
+                if use_gb:
+                    for pe in self.ite_effect_pkts.values():
+                        hid.HidD_SetFeature(h, ctypes.byref(pe), REPORT_LEN)
+                        self.packet_count += 1
+
+                    for pr in self.ite_argb_pkts.values():
+                        hid.HidD_SetFeature(h, ctypes.byref(pr), REPORT_LEN)
+                        self.packet_count += 1
+
+                    if self.apply_global_buf is not None:
+                        hid.HidD_SetFeature(h, ctypes.byref(self.apply_global_buf), REPORT_LEN)
+                        self.packet_count += 1
+
+                return True
+        except Exception:
+            return False
+
     def _send_blackout(self):
         """Immediately transmit blackout / power-off feature reports across all zones and protocols."""
-        with self.lock:
-            h = self.handle
-            if not h or not self.hid:
-                return
-
-            try:
-                # 1. Native Lenovo motherboard zones blackout
-                for z, pz in self.native_pkts.items():
-                    pz.effect_cmd = EFFECT_OFF
-                    pz.brightness = 0
-                    pz.red = 0
-                    pz.green = 0
-                    pz.blue = 0
-                    self.hid.HidD_SetFeature(h, ctypes.byref(pz), REPORT_LEN)
-
-                if self.apply_primary_buf:
-                    self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_primary_buf), REPORT_LEN)
-                if self.apply_secondary_buf:
-                    self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_secondary_buf), REPORT_LEN)
-
-                # 2. Standard IT8297 Hardware Headers blackout (0x20..0x27)
-                for hdr, pe in self.ite_effect_pkts.items():
-                    pe.effect_type = EFFECT_OFF
-                    pe.max_brightness = 0
-                    pe.color0 = 0
-                    self.hid.HidD_SetFeature(h, ctypes.byref(pe), REPORT_LEN)
-
-                # 3. IT8297 ARGB Fan streaming blackout (0x58, 0x59)
-                for hdr, pr in self.ite_argb_pkts.items():
-                    for i in range(19):
-                        pr.leds[i].r = 0
-                        pr.leds[i].g = 0
-                        pr.leds[i].b = 0
-                    self.hid.HidD_SetFeature(h, ctypes.byref(pr), REPORT_LEN)
-
-                # 4. Global MCU Apply
-                if self.apply_global_buf:
-                    self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_global_buf), REPORT_LEN)
-            except Exception:
-                pass
+        self._update_packet_structs((0, 0, 0), (0, 0, 0), full_brilliance=True)
+        self.last_color = (0, 0, 0)
+        self.last_state = "OFF-BEAT BLACKOUT"
+        self._transmit_current_packets(force_send=True)
 
     def _worker_loop(self):
-        """Dedicated background worker thread writing dual-protocol packets to the USB HID controller."""
+        """Dedicated event-driven background worker writing strobe & blackout packets to USB HID."""
         last_sent = None
         last_refresh_time = time.time()
+        last_loop_time = time.perf_counter()
+        seen_epoch = self._reset_epoch
 
         while self.running:
-            try:
-                item = self.color_queue.get(timeout=0.030)
-            except queue.Empty:
-                # Periodic keep-alive refresh during extended silence (every 1.5s)
-                # Guarantees MCU never reverts to internal demo mode during silence
-                now = time.time()
-                if (now - last_refresh_time >= 1.5) and last_sent is not None:
-                    last_refresh_time = now
-                    is_blackout_state = last_sent[0] == (0, 0, 0) and last_sent[1] == (0, 0, 0)
-                    if is_blackout_state:
+            flash_rem = getattr(self.engine, "flash_timer", 0.0)
+            if flash_rem > 0.0:
+                wait_timeout = max(0.002, min(0.010, flash_rem))
+            else:
+                wait_timeout = 0.030
+
+            self._wake_event.wait(timeout=wait_timeout)
+
+            now_perf = time.perf_counter()
+            dt = max(0.001, min(0.05, now_perf - last_loop_time))
+            last_loop_time = now_perf
+
+            with self._state_lock:
+                self._wake_event.clear()
+                if seen_epoch != self._reset_epoch:
+                    seen_epoch = self._reset_epoch
+                    last_sent = None
+                target = self._latest_target
+                pending_beats = dict(self._pending_beats)
+                for k in self._pending_beats:
+                    self._pending_beats[k] = False
+                latched_beat_cols = self._pending_beat_colors
+                self._pending_beat_colors = None
+
+            if not self.running:
+                break
+
+            if not self.enabled:
+                continue
+
+            if target is None:
+                # Periodic keep-alive refresh during extended blackout
+                now_t = time.time()
+                if (now_t - last_refresh_time >= 1.5) and last_sent is not None:
+                    if last_sent[0] == (0, 0, 0) and last_sent[1] == (0, 0, 0):
+                        last_refresh_time = now_t
                         self._send_blackout()
                 continue
 
-            c1, c2, strobe_cut = item
+            c1, c2, strobe_cut, is_dual, vis_state, flash_id = target
+            has_pending_beat = any(pending_beats.values())
 
-            if strobe_cut:
-                target_rgb1 = c1
-                target_rgb2 = c2
-            else:
-                target_rgb1 = self._boost_color(c1)
-                target_rgb2 = self._boost_color(c2)
+            if has_pending_beat and latched_beat_cols is not None and max(c1) <= 30 and max(c2) <= 30:
+                c1, c2 = latched_beat_cols
 
-            state_key = (target_rgb1, target_rgb2, strobe_cut)
+            eff_audio = dict(pending_beats) if has_pending_beat else None
+
+            target_rgb1, target_rgb2, full_brilliance = self.engine.generate_colors(
+                dt, c1, c2, strobe_cut,
+                audio_state=eff_audio, is_dual=is_dual, vis_state=vis_state, flash_id=flash_id
+            )
+
+            state_key = (target_rgb1, target_rgb2, full_brilliance)
+            now_t = time.time()
+            is_blackout = (max(target_rgb1) == 0 and max(target_rgb2) == 0)
+
             if state_key == last_sent:
+                if is_blackout and (now_t - last_refresh_time >= 1.5):
+                    last_refresh_time = now_t
+                    self._send_blackout()
                 continue
+
             last_sent = state_key
-            last_refresh_time = time.time()
+            last_refresh_time = now_t
+            self.last_color = target_rgb1
+            self.last_state = self.engine.last_state
 
-            with self.lock:
-                h = self.handle
-                is_on = self.enabled and self.connected
-
-            if not h or not is_on:
-                continue
-
-            r1, g1, b1 = target_rgb1
-            r2, g2, b2 = target_rgb2
-            is_blackout = (max(r1, g1, b1) == 0 and max(r2, g2, b2) == 0)
-
-            try:
-                if is_blackout:
-                    # 1. Native Lenovo zones blackout
-                    for z, pz in self.native_pkts.items():
-                        pz.effect_cmd = EFFECT_OFF
-                        pz.brightness = 0
-                        pz.red = 0
-                        pz.green = 0
-                        pz.blue = 0
-                        self.hid.HidD_SetFeature(h, ctypes.byref(pz), REPORT_LEN)
-
-                    if self.apply_primary_buf:
-                        self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_primary_buf), REPORT_LEN)
-                    if self.apply_secondary_buf:
-                        self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_secondary_buf), REPORT_LEN)
-
-                    # 2. Standard IT8297 Hardware Headers blackout (0x20..0x27)
-                    for hdr, pe in self.ite_effect_pkts.items():
-                        pe.effect_type = EFFECT_OFF
-                        pe.max_brightness = 0
-                        pe.color0 = 0
-                        self.hid.HidD_SetFeature(h, ctypes.byref(pe), REPORT_LEN)
-
-                    # 3. IT8297 ARGB Fan headers blackout (0x58, 0x59)
-                    for hdr, pr in self.ite_argb_pkts.items():
-                        for i in range(19):
-                            pr.leds[i].r = 0
-                            pr.leds[i].g = 0
-                            pr.leds[i].b = 0
-                        self.hid.HidD_SetFeature(h, ctypes.byref(pr), REPORT_LEN)
-
-                    # 4. Global MCU Apply
-                    if self.apply_global_buf:
-                        self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_global_buf), REPORT_LEN)
-
-                else:
-                    # Dynamic illumination across both native zones and IT8297 registers
-                    if strobe_cut:
-                        # Hard beat strobe flash: 100% full brilliance
-                        # A. Native Lenovo Zones
-                        for z, pz in self.native_pkts.items():
-                            if z in MONOCHROME_BLUE_ZONES:
-                                zr, zg, zb = LENOVO_LOGO_BLUE
-                            elif z in (ZONE_CPU_COOLER, ZONE_FRONT_UPPER):
-                                zr, zg, zb = (r1, g1, max(b1, 255))
-                            else:
-                                zr, zg, zb = (r2, g2, max(b2, 255))
-
-                            pz.effect_cmd = EFFECT_STATIC
-                            pz.brightness = 4  # 100% full brilliance
-                            pz.speed = 1
-                            pz.red = zr
-                            pz.green = zg
-                            pz.blue = zb
-                            self.hid.HidD_SetFeature(h, ctypes.byref(pz), REPORT_LEN)
-
-                        if self.apply_primary_buf:
-                            self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_primary_buf), REPORT_LEN)
-                        if self.apply_secondary_buf:
-                            self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_secondary_buf), REPORT_LEN)
-
-                        # B. Standard IT8297 Hardware Headers (0x20..0x27)
-                        for hdr, pe in self.ite_effect_pkts.items():
-                            pe.effect_type = EFFECT_STATIC
-                            pe.max_brightness = 100  # 100% brilliance
-                            if hdr == IT8297_HDR_BACK_IO:
-                                # Back IO / Logo zone in OEM blue (little-endian: b | g<<8 | r<<16)
-                                pe.color0 = 255 | (141 << 8) | (21 << 16)
-                            elif hdr in (IT8297_HDR_CPU, IT8297_HDR_LED_C1C2, IT8297_HDR_D_LED1):
-                                pe.color0 = b1 | (g1 << 8) | (r1 << 16)
-                            else:
-                                pe.color0 = b2 | (g2 << 8) | (r2 << 16)
-                            self.hid.HidD_SetFeature(h, ctypes.byref(pe), REPORT_LEN)
-
-                        # C. IT8297 ARGB Fan headers (0x58 intake, 0x59 exhaust/cooler)
-                        pr1 = self.ite_argb_pkts[IT8297_HDR_ARGB1]
-                        for i in range(19):
-                            pr1.leds[i].r = r1
-                            pr1.leds[i].g = g1
-                            pr1.leds[i].b = b1
-                        self.hid.HidD_SetFeature(h, ctypes.byref(pr1), REPORT_LEN)
-
-                        pr2 = self.ite_argb_pkts[IT8297_HDR_ARGB2]
-                        for i in range(19):
-                            pr2.leds[i].r = r2
-                            pr2.leds[i].g = g2
-                            pr2.leds[i].b = b2
-                        self.hid.HidD_SetFeature(h, ctypes.byref(pr2), REPORT_LEN)
-
-                        # D. Global MCU Apply
-                        if self.apply_global_buf:
-                            self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_global_buf), REPORT_LEN)
-
-                    else:
-                        # Smooth rave pulsation: scale brightness proportionally
-                        max_lum = max(r1, g1, b1, r2, g2, b2)
-                        scale = max_lum / 255.0
-                        bright = max(1, min(4, int(scale * 4) + (1 if scale > 0.05 else 0)))
-                        pct_bright = max(5, min(100, int(scale * 100)))
-
-                        # A. Native Lenovo Zones
-                        for z, pz in self.native_pkts.items():
-                            if z in MONOCHROME_BLUE_ZONES:
-                                zr = int(LENOVO_LOGO_BLUE[0] * scale)
-                                zg = int(LENOVO_LOGO_BLUE[1] * scale)
-                                zb = int(LENOVO_LOGO_BLUE[2] * scale)
-                            elif z in (ZONE_CPU_COOLER, ZONE_FRONT_UPPER):
-                                zr, zg, zb = r1, g1, b1
-                            else:
-                                zr, zg, zb = r2, g2, b2
-
-                            pz.effect_cmd = EFFECT_STATIC
-                            pz.brightness = bright
-                            pz.speed = 1
-                            pz.red = zr
-                            pz.green = zg
-                            pz.blue = zb
-                            self.hid.HidD_SetFeature(h, ctypes.byref(pz), REPORT_LEN)
-
-                        if self.apply_primary_buf:
-                            self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_primary_buf), REPORT_LEN)
-                        if self.apply_secondary_buf:
-                            self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_secondary_buf), REPORT_LEN)
-
-                        # B. Standard IT8297 Hardware Headers (0x20..0x27)
-                        for hdr, pe in self.ite_effect_pkts.items():
-                            pe.effect_type = EFFECT_STATIC
-                            pe.max_brightness = pct_bright
-                            if hdr == IT8297_HDR_BACK_IO:
-                                pe.color0 = 255 | (141 << 8) | (21 << 16)
-                            elif hdr in (IT8297_HDR_CPU, IT8297_HDR_LED_C1C2, IT8297_HDR_D_LED1):
-                                pe.color0 = b1 | (g1 << 8) | (r1 << 16)
-                            else:
-                                pe.color0 = b2 | (g2 << 8) | (r2 << 16)
-                            self.hid.HidD_SetFeature(h, ctypes.byref(pe), REPORT_LEN)
-
-                        # C. IT8297 ARGB Fan headers
-                        pr1 = self.ite_argb_pkts[IT8297_HDR_ARGB1]
-                        for i in range(19):
-                            pr1.leds[i].r = r1
-                            pr1.leds[i].g = g1
-                            pr1.leds[i].b = b1
-                        self.hid.HidD_SetFeature(h, ctypes.byref(pr1), REPORT_LEN)
-
-                        pr2 = self.ite_argb_pkts[IT8297_HDR_ARGB2]
-                        for i in range(19):
-                            pr2.leds[i].r = r2
-                            pr2.leds[i].g = g2
-                            pr2.leds[i].b = b2
-                        self.hid.HidD_SetFeature(h, ctypes.byref(pr2), REPORT_LEN)
-
-                        # D. Global MCU Apply
-                        if self.apply_global_buf:
-                            self.hid.HidD_SetFeature(h, ctypes.byref(self.apply_global_buf), REPORT_LEN)
-
-            except Exception:
-                pass
+            # Always update packet structs in memory (even if disconnected or mocked in unit tests)
+            self._update_packet_structs(target_rgb1, target_rgb2, full_brilliance=full_brilliance)
+            self._transmit_current_packets(force_send=False)
 
     def toggle_enabled(self):
         """Toggle Lenovo Legion PC RGB lighting on/off."""
@@ -788,13 +1058,44 @@ class LenovoLegionManager:
             self.enabled = not self.enabled
             is_enabled = self.enabled
 
+        with self._state_lock:
+            self._reset_epoch += 1
+            if not is_enabled:
+                for k in self._pending_beats:
+                    self._pending_beats[k] = False
+                self._pending_beat_colors = None
+                self.engine.flash_timer = 0.0
+
         if not is_enabled:
             self._send_blackout()
+            self.last_state = "DISABLED"
+        else:
+            self._wake_event.set()
         return is_enabled
+
+    def get_telemetry(self):
+        """Return dict of live Lenovo Legion RGB hardware status and metrics."""
+        with self.lock:
+            is_conn = self.connected
+            is_en = self.enabled
+            name = self.device_name
+            vid = self.vendor_id
+            pid = self.product_id
+        return {
+            "connected": is_conn,
+            "enabled": is_en,
+            "name": name,
+            "vid": vid,
+            "pid": pid,
+            "color": getattr(self, "last_color", (0, 0, 0)),
+            "state": getattr(self, "last_state", "IDLE"),
+            "packets": getattr(self, "packet_count", 0),
+        }
 
     def stop(self):
         """Shutdown worker thread, blackout LEDs, and release USB handle."""
         self.running = False
+        self._wake_event.set()
         try:
             while not self.color_queue.empty():
                 try:
@@ -804,28 +1105,29 @@ class LenovoLegionManager:
         except Exception:
             pass
 
-        self._send_blackout()
-
         if hasattr(self, "worker_thread") and self.worker_thread.is_alive():
             try:
                 self.worker_thread.join(timeout=0.25)
             except Exception:
                 pass
 
-        with self.lock:
-            if self.handle and self.kernel32:
-                try:
-                    self.kernel32.CloseHandle(self.handle)
-                except Exception:
-                    pass
-                self.handle = None
-                self.connected = False
+        self._send_blackout()
+
+        with self._hid_io_lock:
+            with self.lock:
+                if self.handle and self.kernel32:
+                    try:
+                        self.kernel32.CloseHandle(self.handle)
+                    except Exception:
+                        pass
+                    self.handle = None
+                    self.connected = False
 
 
 if __name__ == "__main__":
     print("Testing Lenovo Legion Desktop RGB Controller...")
     mgr = LenovoLegionManager()
-    print(f"Connected: {mgr.connected} | Device: {mgr.device_name}")
+    print(f"Connected: {mgr.connected} | Device: {mgr.device_name} | VID=0x{mgr.vendor_id:04X} PID=0x{mgr.product_id:04X}")
 
     if mgr.connected:
         print("\nSimulating beat flash cycles (Colored fans + Blue Logo / Blackout cuts)...")

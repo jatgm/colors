@@ -671,7 +671,7 @@ class HUD:
 
         if self.alpha <= 1.0:
             if self.show_console:
-                self._render_console_log(screen, audio_state, visualizer, audio_mgr, razer_mgr=razer_mgr)
+                self._render_console_log(screen, audio_state, visualizer, audio_mgr, razer_mgr=razer_mgr, lenovo_mgr=lenovo_mgr)
             return
 
         alpha_int = int(self.alpha)
@@ -1409,7 +1409,7 @@ class HUD:
 
         # 8. Render Real-Time Logic & Math Telemetry Console
         if self.show_console:
-            self._render_console_log(screen, audio_state, visualizer, audio_mgr, razer_mgr=razer_mgr)
+            self._render_console_log(screen, audio_state, visualizer, audio_mgr, razer_mgr=razer_mgr, lenovo_mgr=lenovo_mgr)
 
         # 9. Render Floating Dropdown Popover Menu (on top of everything)
         if self.open_dropdown is not None:
@@ -2302,7 +2302,7 @@ class HUD:
                 th_x = att_rect.x + 6 + int(min(1.0, s_thresh / (s_thresh * 1.5)) * a_bw)
                 pygame.draw.line(c_surf, (255, 255, 255), (th_x, att_bar_y - 2), (th_x, att_bar_y + 7), 1)
 
-    def _render_console_log(self, screen, audio_state, visualizer, audio_mgr=None, razer_mgr=None):
+    def _render_console_log(self, screen, audio_state, visualizer, audio_mgr=None, razer_mgr=None, lenovo_mgr=None):
         """Render high-tech cyber-studio real-time logic and math telemetry console view."""
         if not audio_state:
             audio_state = {}
@@ -2493,6 +2493,7 @@ class HUD:
         pygame.draw.rect(c_surf, (30, 48, 70, 160), hw_rect, width=1, border_radius=3)
 
         m_telem = razer_mgr.get_mouse_telemetry() if (razer_mgr and hasattr(razer_mgr, "get_mouse_telemetry")) else None
+        l_telem = lenovo_mgr.get_telemetry() if (lenovo_mgr and hasattr(lenovo_mgr, "get_telemetry")) else None
         if m_telem and m_telem.get("connected"):
             m_col = m_telem.get("color", (0, 0, 0))
             m_hex = f"#{int(m_col[0]):02X}{int(m_col[1]):02X}{int(m_col[2]):02X}"
@@ -2509,12 +2510,39 @@ class HUD:
 
             en_txt = "ONLINE" if is_en else "OFF"
             m_str1 = f"MOUSE: {m_name} [{en_txt}] | State: {m_state} | Active LED: {m_hex} ({m_col[0]},{m_col[1]},{m_col[2]}) | Dispatched: {m_pkts:,} HID pkts"
-            c_surf.blit(self.font_tiny.render(m_str1, True, (210, 230, 250)), (hw_rect.x + 26, hw_rect.y + 4))
+            m_surf = self.font_tiny.render(m_str1, True, (210, 230, 250))
+            c_surf.blit(m_surf, (hw_rect.x + 26, hw_rect.y + 4))
+            left_hw_end = hw_rect.x + 26 + m_surf.get_width() + 12
 
+            right_hw_x = hw_rect.right - 8
             if k_name and k_name != "None":
                 k_str = f"KBD: {k_name} ({k_pkts:,} pkts)"
                 k_surf = self.font_tiny.render(k_str, True, (130, 175, 215))
-                c_surf.blit(k_surf, (hw_rect.right - k_surf.get_width() - 8, hw_rect.y + 4))
+                if right_hw_x - k_surf.get_width() > left_hw_end:
+                    right_hw_x -= k_surf.get_width()
+                    c_surf.blit(k_surf, (right_hw_x, hw_rect.y + 4))
+                    right_hw_x -= 12
+
+            if l_telem and l_telem.get("connected"):
+                l_en = "ON" if l_telem.get("enabled", True) else "OFF"
+                l_col = l_telem.get("color", (0, 0, 0))
+                l_hex = f"#{int(l_col[0]):02X}{int(l_col[1]):02X}{int(l_col[2]):02X}"
+                l_pkts = l_telem.get("packets", 0)
+                l_str = f"PC: [{l_en}] {l_hex} ({l_pkts:,} pkts)"
+                l_surf = self.font_tiny.render(l_str, True, (0, 190, 255))
+                if right_hw_x - l_surf.get_width() > left_hw_end:
+                    c_surf.blit(l_surf, (right_hw_x - l_surf.get_width(), hw_rect.y + 4))
+        elif l_telem and l_telem.get("connected"):
+            l_col = l_telem.get("color", (0, 0, 0))
+            l_hex = f"#{int(l_col[0]):02X}{int(l_col[1]):02X}{int(l_col[2]):02X}"
+            l_state = l_telem.get("state", "IDLE")
+            l_pkts = l_telem.get("packets", 0)
+            l_name = l_telem.get("name", "Lenovo Legion RGB")
+            l_en = "ONLINE" if l_telem.get("enabled", True) else "OFF"
+            pygame.draw.rect(c_surf, (min(255, max(0, l_col[0])), min(255, max(0, l_col[1])), min(255, max(0, l_col[2]))), (hw_rect.x + 8, hw_rect.y + 6, 12, 12), border_radius=2)
+            pygame.draw.rect(c_surf, (255, 255, 255), (hw_rect.x + 8, hw_rect.y + 6, 12, 12), width=1, border_radius=2)
+            l_str = f"LEGION PC: {l_name} [{l_en}] | State: {l_state} | Active LED: {l_hex} ({l_col[0]},{l_col[1]},{l_col[2]}) | Dispatched: {l_pkts:,} HID pkts"
+            c_surf.blit(self.font_tiny.render(l_str, True, (210, 230, 250)), (hw_rect.x + 26, hw_rect.y + 4))
         else:
             c_surf.blit(self.font_tiny.render("PERIPHERAL BUS: Standby / Scanning HID Controllers (Press C / Shift+C to toggle hardware)", True, (120, 145, 175)), (hw_rect.x + 8, hw_rect.y + 4))
 
@@ -2565,6 +2593,8 @@ class HUD:
                     txt_col = (255, 110, 220)
                 elif "[CHROMA]" in log_entry:
                     txt_col = (0, 255, 140)
+                elif "[LEGION]" in log_entry:
+                    txt_col = (0, 190, 255)
                 elif "[MOUSE]" in log_entry:
                     txt_col = (0, 255, 180)
                 elif "[KICK]" in log_entry:

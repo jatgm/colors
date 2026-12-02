@@ -590,6 +590,243 @@ class TestHardwareSyncWithAlbumArt(unittest.TestCase):
         self.assertGreater(max(col_left), 0, "Peripheral lights should strobe on live YouTube audio")
         self.assertGreater(max(col_right), 0)
 
+    def test_lenovo_rgb_fan_color_fidelity_no_forced_blue(self):
+        """Verify RGB fan zones receive exact red/green colors without forced blue channel pinning."""
+        from lenovo_legion import ZONE_CPU_COOLER, ZONE_REAR_FAN, EFFECT_STATIC
+
+        self.lenovo.set_colors((255, 0, 0), (0, 255, 0), strobe_cut=True)
+        time.sleep(0.05)
+
+        pz_cpu = self.lenovo.native_pkts[ZONE_CPU_COOLER]
+        pz_rear = self.lenovo.native_pkts[ZONE_REAR_FAN]
+        self.assertEqual(pz_cpu.effect_cmd, EFFECT_STATIC)
+        self.assertEqual(pz_cpu.brightness, 4)
+        self.assertEqual((pz_cpu.red, pz_cpu.green, pz_cpu.blue), (255, 0, 0))
+        self.assertEqual((pz_rear.red, pz_rear.green, pz_rear.blue), (0, 255, 0))
+
+    def test_legion_lighting_engine_strobes_on_off_in_album_art_and_respects_modes(self):
+        """Verify LegionLightingEngine strobes ON/OFF in Album Art mode and stays continuous in Solid/Smooth modes."""
+        from lenovo_legion import LegionLightingEngine
+        import config
+
+        eng = LegionLightingEngine()
+
+        # 1. Album Art mode on kick -> 100% full brilliance ON
+        vis_album = {"mode": config.MODE_ALBUM_ART, "safe_mode": False, "palette_colors": [(255, 40, 80)]}
+        c1, c2, full = eng.generate_colors(
+            0.016, (255, 40, 80), (0, 200, 255), strobe_cut=True,
+            audio_state={"is_kick": True}, vis_state=vis_album
+        )
+        self.assertTrue(full)
+        self.assertEqual(max(c1), 255)
+        self.assertEqual(max(c2), 255)
+
+        # 2. Album Art mode between beats (non-zero ambient color, strobe_cut=False) -> cuts to OFF after flash expires
+        c1_off = c2_off = None
+        for _ in range(7):  # 7 * 16ms = 112ms > 80ms flash window
+            c1_off, c2_off, full_off = eng.generate_colors(
+                0.016, (80, 20, 30), (20, 60, 80), strobe_cut=False,
+                audio_state={"is_kick": False}, vis_state=vis_album
+            )
+        self.assertEqual(c1_off, (0, 0, 0))
+        self.assertEqual(c2_off, (0, 0, 0))
+        self.assertTrue(full_off)
+
+        # 3. Solid Color mode -> stays ON continuously even in silence
+        vis_solid = {"solid_color_active": True, "solid_color": (255, 120, 0), "mode": config.MODE_ALBUM_ART}
+        c1_s, c2_s, full_s = eng.generate_colors(
+            0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True,
+            audio_state={"is_kick": False}, vis_state=vis_solid
+        )
+        self.assertEqual(c1_s, (255, 120, 0))
+        self.assertEqual(c2_s, (255, 120, 0))
+        self.assertTrue(full_s)
+
+        # 4. Safe Glow / Smooth Rave Pulse mode -> smooth glow instead of hard blackout cut
+        vis_smooth = {"mode": config.MODE_SMOOTH_PULSE, "safe_mode": False}
+        c1_sm, c2_sm, full_sm = eng.generate_colors(
+            0.016, (200, 80, 40), (200, 80, 40), strobe_cut=False,
+            audio_state={"is_kick": False}, vis_state=vis_smooth
+        )
+        self.assertFalse(full_sm)
+        self.assertGreater(max(c1_sm), 0)
+
+    def test_lenovo_165hz_beat_latching_auto_blackout_and_native_protocol(self):
+        """Verify LenovoLegionManager latches single-frame beats, auto-cuts to OFF, and uses native protocol on 0x17EF."""
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from lenovo_legion import (
+            LenovoLegionManager,
+            LENOVO_VID,
+            EFFECT_STATIC,
+            EFFECT_OFF,
+            ZONE_CPU_COOLER,
+            CMD_APPLY_PRIMARY,
+            CMD_APPLY_T550_MASK,
+        )
+        import config
+
+        with patch.object(LenovoLegionManager, "_connect", return_value=None):
+            mgr = LenovoLegionManager()
+
+        try:
+            writes = []
+
+            class DummyHid:
+                def HidD_SetFeature(self, handle, ref, length):
+                    # ref is ctypes.byref(buf); read bytes directly
+                    raw = bytes((ctypes.c_uint8 * length).from_address(ctypes.addressof(ref._obj)))
+                    writes.append((raw[1], raw[2], raw[4], (raw[5], raw[6], raw[7])))
+                    return 1
+
+            import ctypes
+            mgr.hid = DummyHid()
+            mgr.kernel32 = None
+            mgr.handle = 777
+            mgr.vendor_id = LENOVO_VID
+            mgr.product_id = 0xC955
+            mgr._use_gigabyte_protocol = False
+            mgr.connected = True
+
+            vis = SimpleNamespace(
+                kick_intensity=1.0,
+                snare_intensity=0.0,
+                palette_colors=[(255, 0, 80)],
+                solid_color_active=False,
+                solid_color=(255, 0, 0),
+                safe_mode=False,
+                mode=config.MODE_ALBUM_ART,
+                peripheral_flash_id=1,
+                burst_remaining=0,
+                burst_is_on=True,
+            )
+
+            # Frame 0: single-frame kick=True; Frame 1 (3ms later): kick=False (simulates 165Hz)
+            mgr.set_colors((255, 0, 80), (0, 220, 255), strobe_cut=True, audio_state={"is_kick": True}, visualizer=vis)
+            time.sleep(0.003)
+            vis.kick_intensity = 0.85
+            mgr.set_colors((255, 0, 80), (0, 220, 255), strobe_cut=False, audio_state={"is_kick": False}, visualizer=vis)
+
+            time.sleep(0.030)
+            cpu_on = [w for w in writes if w[0] == ZONE_CPU_COOLER and w[1] == EFFECT_STATIC]
+            t550_apply = [w for w in writes if w[0] == CMD_APPLY_PRIMARY and w[1] == CMD_APPLY_T550_MASK]
+            gb_writes = [w for w in writes if w[0] in range(0x20, 0x28) or w[0] in (0x58, 0x59) or (w[0] == 0x28 and w[1] == 0xFF)]
+            self.assertTrue(len(cpu_on) >= 1, f"Expected CPU cooler ON packet, got {writes}")
+            self.assertEqual(cpu_on[-1][2], 4)
+            self.assertEqual(cpu_on[-1][3], (255, 0, 80))
+            self.assertTrue(len(t550_apply) >= 1, "Expected T550 [0xCC, 0x28, 0x06] apply packet")
+            self.assertEqual(len(gb_writes), 0, f"Unexpected Gigabyte packets sent to Lenovo 0x17EF controller: {gb_writes}")
+
+            # Wait > 90ms with no new set_colors -> deterministic auto-blackout cut
+            writes.clear()
+            time.sleep(0.110)
+            cpu_off = [w for w in writes if w[0] == ZONE_CPU_COOLER and w[1] == EFFECT_OFF]
+            self.assertTrue(len(cpu_off) >= 1, f"Expected auto-blackout OFF packet after 80ms flash, got {writes}")
+            self.assertEqual(cpu_off[-1][2], 0)
+            self.assertEqual(cpu_off[-1][3], (0, 0, 0))
+        finally:
+            mgr.connected = False
+            mgr.handle = None
+            mgr.stop()
+
+    def test_lenovo_toggle_enabled_reilluminates_after_disable(self):
+        """Verify toggling Lenovo Legion RGB off cuts to blackout and re-enabling re-transmits active color."""
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from lenovo_legion import LenovoLegionManager, LENOVO_VID, ZONE_CPU_COOLER, EFFECT_STATIC, EFFECT_OFF
+        import config
+        import ctypes
+
+        with patch.object(LenovoLegionManager, "_connect", return_value=None):
+            mgr = LenovoLegionManager()
+
+        try:
+            writes = []
+
+            class DummyHid:
+                def HidD_SetFeature(self, handle, ref, length):
+                    raw = bytes((ctypes.c_uint8 * length).from_address(ctypes.addressof(ref._obj)))
+                    if raw[1] == ZONE_CPU_COOLER:
+                        writes.append((raw[2], raw[4], (raw[5], raw[6], raw[7])))
+                    return 1
+
+            mgr.hid = DummyHid()
+            mgr.kernel32 = None
+            mgr.handle = 888
+            mgr.vendor_id = LENOVO_VID
+            mgr.product_id = 0xC955
+            mgr._use_gigabyte_protocol = False
+            mgr.connected = True
+
+            vis = SimpleNamespace(
+                solid_color_active=True,
+                solid_color=(255, 0, 0),
+                mode=config.MODE_ALBUM_ART,
+                safe_mode=False,
+                kick_intensity=0.0,
+                snare_intensity=0.0,
+                palette_colors=[],
+                peripheral_flash_id=0,
+                burst_remaining=0,
+                burst_is_on=True,
+            )
+
+            mgr.set_colors((255, 0, 0), (255, 0, 0), strobe_cut=False, visualizer=vis)
+            time.sleep(0.035)
+            self.assertEqual(writes[-1], (EFFECT_STATIC, 4, (255, 0, 0)))
+
+            # Disable -> immediate blackout
+            self.assertFalse(mgr.toggle_enabled())
+            self.assertEqual(writes[-1], (EFFECT_OFF, 0, (0, 0, 0)))
+
+            # Re-enable -> must re-transmit (255, 0, 0)
+            writes.clear()
+            self.assertTrue(mgr.toggle_enabled())
+            mgr.set_colors((255, 0, 0), (255, 0, 0), strobe_cut=False, visualizer=vis)
+            time.sleep(0.035)
+            self.assertIn((EFFECT_STATIC, 4, (255, 0, 0)), writes)
+        finally:
+            mgr.connected = False
+            mgr.handle = None
+            mgr.stop()
+
+    def test_lenovo_burst_train_sync_delivers_multiple_on_off_pulses(self):
+        """Verify LenovoLegionManager tracks VisualizerEngine multi-pulse burst trains cleanly ON and OFF."""
+        from lenovo_legion import ZONE_CPU_COOLER, EFFECT_STATIC, EFFECT_OFF
+        import config
+
+        self.vis.set_mode(config.MODE_ALBUM_ART)
+        self.vis.update(0.016, {"is_kick": True, "total_level": 0.9, "raw_peak": 0.9})
+
+        states_seen = []
+        for _ in range(14):
+            col_l, col_r, is_st = self.vis.get_peripheral_colors()
+            self.lenovo.set_colors(
+                col_l, col_r, strobe_cut=is_st,
+                audio_state={"is_kick": False, "total_level": 0.6},
+                visualizer=self.vis,
+            )
+            time.sleep(0.016)
+            pz = self.lenovo.native_pkts[ZONE_CPU_COOLER]
+            states_seen.append(pz.effect_cmd)
+            self.vis.update(0.016, {"is_kick": False, "total_level": 0.5, "raw_peak": 0.5})
+
+        self.assertIn(EFFECT_STATIC, states_seen)
+        self.assertIn(EFFECT_OFF, states_seen)
+
+    def test_hud_console_renders_lenovo_telemetry_cleanly(self):
+        """Verify HUD console log renders Lenovo Legion PC telemetry without errors."""
+        from hud import HUD
+
+        hud = HUD(1280, 720)
+        screen = pygame.Surface((1280, 720))
+        hud.warning_dismissed = True
+        hud.show_console = True
+        self.lenovo.set_colors((0, 220, 255), (255, 0, 128), strobe_cut=True)
+        time.sleep(0.03)
+        hud._render_console_log(screen, {"total_level": 0.5, "bpm": 128.0}, self.vis, razer_mgr=self.razer, lenovo_mgr=self.lenovo)
+        self.assertIsNotNone(hud.console_rect)
+
 
 if __name__ == "__main__":
     unittest.main()

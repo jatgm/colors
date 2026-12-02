@@ -190,6 +190,11 @@ class ColorsApp:
                         elif event.key == pygame.K_k:
                             # Toggle Lenovo Legion Gaming Desktop RGB Lighting
                             self.lenovo_mgr.toggle_enabled()
+                            state_str = "ENABLED" if self.lenovo_mgr.enabled else "DISABLED"
+                            if hasattr(self.hud, "chroma_logs"):
+                                t_now = time.time()
+                                ts = time.strftime("%H:%M:%S", time.localtime(t_now)) + f".{int((t_now % 1) * 1000):03d}"
+                                self.hud.chroma_logs.append(f"[{ts}] [LEGION] Desktop RGB toggled {state_str}")
                         elif event.key == pygame.K_a:
                             # Toggle Album Cover Art Strobe Mode & Palette
                             self.visualizer.toggle_album_art_mode()
@@ -408,7 +413,10 @@ class ColorsApp:
                 self.happylighting_mgr.set_colors(
                     col_left, col_right, strobe_cut=is_strobe, flash_id=self.visualizer.peripheral_flash_id
                 )
-                self.lenovo_mgr.set_colors(col_left, col_right, strobe_cut=is_strobe)
+                self.lenovo_mgr.set_colors(
+                    col_left, col_right, strobe_cut=is_strobe,
+                    audio_state=audio_state, is_dual=self.is_dual, visualizer=self.visualizer
+                )
 
                 # 6. Broadcast to connected clients (Host only)
                 if is_host:

@@ -1188,6 +1188,79 @@ class TestHardwareSyncWithAlbumArt(unittest.TestCase):
         finally:
             mgr.stop()
 
+    def test_visualizer_final_burst_pulse_clears_peripheral_flash_until(self):
+        """When the final pulse of a burst completes, peripheral_flash_until snaps to 0.0."""
+        from visualizer import VisualizerEngine
+
+        vis = VisualizerEngine(1920, 1080)
+        vis.burst_remaining = 3
+        vis.burst_period = 0.030
+        vis.burst_timer = 0.0
+        vis.burst_is_on = True
+        vis.peripheral_flash_until = time.perf_counter() + 1.0
+
+        seen_on = 1
+        audio_active = {
+            "is_kick": False,
+            "is_snare": False,
+            "is_hihat": False,
+            "is_drop": False,
+            "is_paused": False,
+            "total_level": 0.5,
+            "bass_level": 0.5,
+            "mid_level": 0.3,
+            "raw_peak": 0.5,
+            "section_energy": 0.5,
+        }
+        # Step through transitions: False(rem=2), True(rem=2), False(rem=1), True(rem=1), False(rem=0 -> True)
+        for _ in range(5):
+            prev_on = vis.burst_is_on
+            vis.update(0.035, audio_active)
+            if vis.burst_remaining > 0 and vis.burst_is_on and not prev_on:
+                seen_on += 1
+
+        self.assertEqual(seen_on, 3)
+        self.assertEqual(vis.burst_remaining, 0)
+        self.assertTrue(vis.burst_is_on)
+        self.assertEqual(vis.peripheral_flash_until, 0.0)
+
+    def test_lenovo_t550_single_apply_and_parallel_wmi_wake(self):
+        """T550 (0xC955) sends a single 0x28 0x0F commit and _send_blackout wakes WMI before HID I/O."""
+        import ctypes
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from lenovo_legion import LenovoLegionManager, ZONE_FRONT_UPPER
+
+        with patch.object(LenovoLegionManager, "_connect", return_value=None):
+            mgr = LenovoLegionManager()
+        try:
+            events = []
+
+            def fake_set_feature(handle, buf_ptr, length):
+                arr = ctypes.cast(buf_ptr, ctypes.POINTER(ctypes.c_ubyte * 192)).contents
+                events.append(("hid", bytes(arr[:3])))
+                return 1
+
+            def fake_push_wmi(turn_on, brightness=4):
+                events.append(("wmi", turn_on, brightness))
+
+            mgr.product_id = 0xC955
+            mgr._use_gigabyte_protocol = False
+            mgr.connected = True
+            mgr.handle = 12345
+            mgr.hid = SimpleNamespace(HidD_SetFeature=fake_set_feature)
+            mgr.native_pkts[ZONE_FRONT_UPPER] = (ctypes.c_ubyte * 192)()
+            mgr.apply_t550_buf = (ctypes.c_ubyte * 192)(0xCC, 0x28, 0x0F)
+
+            with patch.object(mgr, "_push_wmi_case_state", side_effect=fake_push_wmi):
+                mgr._send_blackout()
+
+            apply_writes = [e for e in events if e[0] == "hid" and e[1] == bytes([0xCC, 0x28, 0x0F])]
+            self.assertEqual(len(apply_writes), 1)
+            self.assertEqual(events[0], ("wmi", False, 0))
+        finally:
+            mgr.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

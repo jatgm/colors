@@ -109,6 +109,17 @@ class ColorsApp:
 
     def run(self):
         """Main game and render loop."""
+        winmm = None
+        timer_1ms_active = False
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                winmm = ctypes.WinDLL("winmm")
+                if winmm.timeBeginPeriod(1) == 0:
+                    timer_1ms_active = True
+            except Exception:
+                winmm = None
+
         self.audio_mgr.start()
         last_time = time.time()
         last_host_sync_time = 0.0
@@ -415,13 +426,25 @@ class ColorsApp:
                 # 3. Update HUD timers
                 self.hud.update(dt)
 
-                # 4. Render strobe effects across monitors (exact synchronized match)
+                # 4. Render strobe effects & HUD overlay into backbuffer before hardware dispatch
                 self.visualizer.render(
                     self.screen, audio_state, self.display_mgr.monitors, self.is_dual, is_client_sync=is_client
                 )
+                self.hud.render(
+                    self.screen,
+                    self.audio_mgr,
+                    self.visualizer,
+                    self.display_mgr,
+                    self.sync_mgr,
+                    audio_state,
+                    self.is_dual,
+                    self.razer_mgr,
+                    self.happylighting_mgr,
+                    self.lenovo_mgr,
+                    self.media_mgr,
+                )
 
-                # 5. Razer Chroma, HappyLighting & Lenovo Legion Hardware Sync
-                # Synchronize keyboard, mouse, room strips, and gaming PC RGB with explosive beat flashes and blackouts
+                # 5. Razer Chroma, HappyLighting & Lenovo Legion Hardware Sync (fired right at display swap)
                 col_left, col_right, is_strobe = self.visualizer.get_peripheral_colors()
                 self.razer_mgr.set_colors(
                     col_left, col_right, strobe_cut=is_strobe,
@@ -449,22 +472,7 @@ class ColorsApp:
                         packet = self.visualizer.get_sync_packet(audio_state, is_beat_event=has_beat)
                         self.sync_mgr.broadcast_beat(packet)
 
-                # 7. Render HUD overlay
-                self.hud.render(
-                    self.screen,
-                    self.audio_mgr,
-                    self.visualizer,
-                    self.display_mgr,
-                    self.sync_mgr,
-                    audio_state,
-                    self.is_dual,
-                    self.razer_mgr,
-                    self.happylighting_mgr,
-                    self.lenovo_mgr,
-                    self.media_mgr,
-                )
-
-                # 8. Display swap & frame cap (matches active monitor refresh rate with hardware vsync)
+                # 7. Display swap & frame cap (matches active monitor refresh rate with hardware vsync)
                 pygame.display.flip()
                 self.clock.tick(getattr(self, "fps_cap", FPS_CAP))
 
@@ -475,6 +483,11 @@ class ColorsApp:
             self.razer_mgr.stop()
             self.audio_mgr.stop()
             self.sync_mgr.stop()
+            if timer_1ms_active and winmm is not None:
+                try:
+                    winmm.timeEndPeriod(1)
+                except Exception:
+                    pass
             pygame.quit()
 
 

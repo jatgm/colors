@@ -927,6 +927,8 @@ class VisualizerEngine:
                     self.burst_remaining -= 1
                     if self.burst_remaining <= 0:
                         self.burst_is_on = True
+                        # Snap peripherals off in lockstep when final burst pulse ends
+                        self.peripheral_flash_until = 0.0
 
         # Decay kick flash with peak-hold (prevents flash from decaying before render)
         if self.kick_hold_timer > 0:

@@ -938,8 +938,13 @@ class LenovoLegionManager:
                     continue
 
                 try:
+                    t_wmi0 = time.perf_counter()
                     self._send_wmi_case_zones_locked(wmi_obj, in_params, w_target[0], w_target[1])
                     last_sent_wmi = w_target
+                    wmi_dur = time.perf_counter() - t_wmi0
+                    # If ACPI BIOS EC call takes >10ms, coalesce rapid intermediate frames to avoid queue lag
+                    if wmi_dur > 0.010:
+                        time.sleep(min(0.012, wmi_dur * 0.5))
                 except Exception as exc:
                     err_msg = str(exc).lower()
                     if "access" in err_msg or "denied" in err_msg or "-2147217405" in err_msg:
@@ -1162,9 +1167,10 @@ class LenovoLegionManager:
                         if hid.HidD_SetFeature(h, ctypes.byref(self.apply_t550_buf), REPORT_LEN):
                             self.packet_count += 1
 
-            # T550 (0xC955) only uses 0x28 0x0F; T750/other Lenovo desktops use 0x28 0x0F and 0x2D 0x07
+            # T550 (0xC955) already commits 0x10..0x13 via 0x28 0x0F right after ZONE_FRONT_UPPER;
+            # skip sending a second duplicate apply packet unless no priority zones were populated.
             if pid == 0xC955 and not use_gb:
-                if self.apply_t550_buf is not None:
+                if ZONE_FRONT_UPPER not in self.native_pkts and self.apply_t550_buf is not None:
                     if hid.HidD_SetFeature(h, ctypes.byref(self.apply_t550_buf), REPORT_LEN):
                         self.packet_count += 1
             else:
@@ -1200,12 +1206,13 @@ class LenovoLegionManager:
 
     def _send_blackout(self, state_label="OFF-BEAT BLACKOUT"):
         """Immediately transmit blackout / power-off feature reports across all zones and protocols."""
+        # Wake the WMI case thread before blocking on USB HID reports so case & fans drop simultaneously
+        self._push_wmi_case_state(False, 0)
         with self._hid_io_lock:
             self._update_packet_structs((0, 0, 0), (0, 0, 0), full_brilliance=True)
             self.last_color = (0, 0, 0)
             self.last_state = state_label
             self._transmit_current_packets_locked(force_send=True)
-        self._push_wmi_case_state(False, 0)
 
     def _worker_loop(self):
         """Dedicated event-driven background worker writing strobe & blackout packets to USB HID."""
@@ -1280,6 +1287,25 @@ class LenovoLegionManager:
                 continue
 
             # Atomically update packet structs & transmit under _hid_io_lock, aborting if toggled off mid-frame
+            # Pre-check enable/epoch cleanly before waking WMI so WMI BIOS EC transfer overlaps USB HID I/O
+            with self._state_lock:
+                epoch_changed = (seen_epoch != self._reset_epoch)
+            with self.lock:
+                still_enabled = self.enabled
+            if not self.running or not still_enabled or epoch_changed:
+                last_sent = None
+                continue
+
+            if is_blackout:
+                self._push_wmi_case_state(False, 0)
+            else:
+                if full_brilliance:
+                    wmi_bright = 4
+                else:
+                    max_lum = max(target_rgb1[0], target_rgb1[1], target_rgb1[2], target_rgb2[0], target_rgb2[1], target_rgb2[2])
+                    wmi_bright = max(1, min(4, int((max_lum / 255.0) * 4) + (1 if max_lum > 12 else 0)))
+                self._push_wmi_case_state(True, wmi_bright)
+
             with self._hid_io_lock:
                 with self._state_lock:
                     epoch_changed = (seen_epoch != self._reset_epoch)
@@ -1296,16 +1322,6 @@ class LenovoLegionManager:
 
                 self._update_packet_structs(target_rgb1, target_rgb2, full_brilliance=full_brilliance)
                 self._transmit_current_packets_locked(force_send=False)
-
-            if is_blackout:
-                self._push_wmi_case_state(False, 0)
-            else:
-                if full_brilliance:
-                    wmi_bright = 4
-                else:
-                    max_lum = max(target_rgb1[0], target_rgb1[1], target_rgb1[2], target_rgb2[0], target_rgb2[1], target_rgb2[2])
-                    wmi_bright = max(1, min(4, int((max_lum / 255.0) * 4) + (1 if max_lum > 12 else 0)))
-                self._push_wmi_case_state(True, wmi_bright)
 
     def toggle_enabled(self):
         """Toggle Lenovo Legion PC RGB lighting on/off."""

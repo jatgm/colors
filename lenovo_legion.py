@@ -13,11 +13,16 @@ Unified Dual-Protocol Architecture:
    - Zone 0x12: CPU Cooler Fan / ARGB Header (Primary RGB)
    - Zone 0x13: Front Upper Intake Fan (Primary RGB / Monochromatic)
    - Zone 0x14: Front Lower Intake Fan (Secondary RGB / Monochromatic)
-   - T550 Apply Mask:   [0xCC, 0x28, 0x06] (Zones 0x11 & 0x12)
+   - T550 Apply Mask:   [0xCC, 0x28, 0x0F] (Zones 0x10..0x13)
    - Primary Apply:     [0xCC, 0x28, 0x0F]
    - Secondary Apply:   [0xCC, 0x2D, 0x07]
 
-2. ITE IT8297 Direct Hardware Register & ARGB Streaming Protocol (VID 0x048D / PID 0x8297, 0x5702):
+2. Native Lenovo Vantage ACPI / WMI Protocol (DT550 Front Logo & Main Case Bezel):
+   - root\\wmi:LENOVO_GAMEZONE_DATA.SetLED(Data) where Data = (brightness << 16) | (mode << 8) | zone
+   - WMI Zone 0x01: Front Legion "Y" Logo (Monochromatic Blue ON/OFF)
+   - WMI Zone 0x02: Front Bezel / Main Case Accent (Monochromatic Blue ON/OFF)
+
+3. ITE IT8297 Direct Hardware Register & ARGB Streaming Protocol (VID 0x048D / PID 0x8297, 0x5702):
    - Startup initialization sequence:
      [0xCC, 0x60] (CMD_INIT)
      [0xCC, 0x32, 0x00] (Disable internal MCU demo cycle)
@@ -50,6 +55,17 @@ try:
 except ImportError:
     wintypes = None
 
+try:
+    import comtypes
+    import comtypes.client
+except ImportError:
+    comtypes = None
+
+
+def pack_wmi_led_data(zone, mode, brightness):
+    """Pack Lenovo ACPI WMI SetLED Data integer: (brightness << 16) | (mode << 8) | zone."""
+    return ((int(brightness) & 0xFF) << 16) | ((int(mode) & 0xFF) << 8) | (int(zone) & 0xFF)
+
 
 # USB identifiers for Lenovo Legion / ITE 8297 RGB controllers
 LENOVO_VID = 0x17EF
@@ -68,7 +84,13 @@ CMD_INIT = 0x60
 CMD_APPLY_PRIMARY = 0x28
 CMD_APPLY_SECONDARY = 0x2D
 CMD_APPLY_GLOBAL = 0xFF
-CMD_APPLY_T550_MASK = 0x06
+# T550 (0xC955) apply bitmask: 0x01=zone 0x10, 0x02=zone 0x11, 0x04=zone 0x12, 0x08=zone 0x13
+CMD_APPLY_T550_MASK = 0x0F
+
+# Native Lenovo WMI Case Zones (LENOVO_GAMEZONE_DATA.SetLED, Data = (bright<<16)|(mode<<8)|zone)
+WMI_CASE_ZONES = (0x01, 0x02)
+WMI_MODE_OFF = 1
+WMI_MODE_STATIC = 2
 
 # Effect Commands
 EFFECT_OFF = 0
@@ -79,10 +101,10 @@ EFFECT_BREATHING = 2
 ZONE_LOGO = 0x01           # Front Legion "Y" Logo (Monochromatic Blue)
 ZONE_FRONT_BEZEL = 0x02    # Front Bezel / Accents (Monochromatic Blue)
 ZONE_LOGO_ALT = 0x04       # Chassis / Logo Accent (T550 block 0x40)
-ZONE_FRONT_ACCENT = 0x10   # Front Bezel Accent / Logo (Alternate address)
-ZONE_REAR_FAN = 0x11       # Rear Exhaust Fan (Secondary RGB / Monochromatic)
-ZONE_CPU_COOLER = 0x12     # CPU Cooler Fan / ARGB Header (Primary RGB)
-ZONE_FRONT_UPPER = 0x13    # Front Upper Intake Fan (Primary RGB / Monochromatic)
+ZONE_FRONT_ACCENT = 0x10   # Front Bezel Accent / Logo (HID mask 0x01)
+ZONE_REAR_FAN = 0x11       # Rear Exhaust Fan (HID mask 0x02)
+ZONE_CPU_COOLER = 0x12     # CPU Cooler Fan / ARGB Header (HID mask 0x04)
+ZONE_FRONT_UPPER = 0x13    # Front Upper Intake / Chassis RGB (HID mask 0x08)
 ZONE_FRONT_LOWER = 0x14    # Front Lower Intake Fan (Secondary RGB / Monochromatic)
 
 ALL_NATIVE_ZONES = (
@@ -96,15 +118,15 @@ ALL_NATIVE_ZONES = (
     ZONE_FRONT_LOWER,
 )
 
-# Priority order: update T550 fan zones first for minimal strobe latency
+# Priority order: update all 4 T550 HID zones (0x10..0x13 -> mask 0x0F) first for minimal strobe latency
 TX_NATIVE_ZONE_ORDER = (
+    ZONE_FRONT_ACCENT,
     ZONE_REAR_FAN,
     ZONE_CPU_COOLER,
+    ZONE_FRONT_UPPER,
     ZONE_LOGO,
     ZONE_FRONT_BEZEL,
     ZONE_LOGO_ALT,
-    ZONE_FRONT_ACCENT,
-    ZONE_FRONT_UPPER,
     ZONE_FRONT_LOWER,
 )
 
@@ -469,6 +491,18 @@ class LenovoLegionManager:
         self.lock = threading.Lock()
         self._hid_io_lock = threading.Lock()
 
+        # ACPI/WMI Case Lighting Controller state (DT550 Zone 1 Logo & Zone 2 Front Bezel)
+        self.wmi_case_connected = False
+        self.wmi_case_status = "UNAVAILABLE"
+        self.wmi_packet_count = 0
+        self._wmi_lock = threading.Lock()
+        self._wmi_wake_event = threading.Event()
+        self._wmi_target = None
+        self._wmi_epoch = 0
+        self._wmi_obj = None
+        self._wmi_in_params = None
+        self.wmi_thread = None
+
         # Event-driven strobe state with latched beat accumulation
         self._state_lock = threading.Lock()
         self._wake_event = threading.Event()
@@ -779,6 +813,155 @@ class LenovoLegionManager:
         # Initialize controller to clean pitch-black off state ready for strobe strikes
         self._send_blackout()
 
+        # Start dedicated WMI case controller thread for front Y logo & bezel (zones 0x01, 0x02)
+        self._start_wmi_worker()
+
+    def _start_wmi_worker(self):
+        """Launch dedicated WMI worker thread for DT550 main case & logo zones."""
+        if sys.platform != "win32":
+            return
+        if self.wmi_thread is None or not self.wmi_thread.is_alive():
+            self.wmi_thread = threading.Thread(target=self._wmi_worker_loop, daemon=True, name="LenovoWmiCaseWorker")
+            self.wmi_thread.start()
+
+    def _connect_wmi_instance(self):
+        """Connect to Windows root\\wmi LENOVO_GAMEZONE_DATA instance cleanly."""
+        if comtypes is None:
+            self.wmi_case_status = "NO_COMTYPES"
+            return None, None
+        try:
+            locator = comtypes.client.CreateObject("WbemScripting.SWbemLocator")
+            svc = locator.ConnectServer(".", r"root\wmi")
+            instances = svc.InstancesOf("LENOVO_GAMEZONE_DATA")
+            wmi_obj = None
+            for inst in instances:
+                wmi_obj = inst
+                break
+            if wmi_obj is None:
+                self.wmi_case_status = "UNAVAILABLE"
+                return None, None
+            method = wmi_obj.Methods_("SetLED")
+            in_params = method.InParameters.SpawnInstance_()
+            return wmi_obj, in_params
+        except Exception as exc:
+            err_msg = str(exc).lower()
+            if "access" in err_msg or "denied" in err_msg or "-2147217405" in err_msg:
+                self.wmi_case_status = "NEEDS_ADMIN"
+            else:
+                self.wmi_case_status = "UNAVAILABLE"
+            return None, None
+
+    def _push_wmi_case_state(self, is_on, brightness=4):
+        """Queue non-blocking ON/OFF target state for WMI case zones (1 & 2)."""
+        bright = max(0, min(4, int(brightness))) if is_on else 0
+        with self._wmi_lock:
+            self._wmi_target = (bool(is_on), bright)
+            self._wmi_wake_event.set()
+
+    def _send_wmi_case_zones_locked(self, wmi_obj, in_params, is_on, brightness):
+        """Invoke LENOVO_GAMEZONE_DATA.SetLED across WMI_CASE_ZONES (1 & 2)."""
+        mode = WMI_MODE_STATIC if (is_on and brightness > 0) else WMI_MODE_OFF
+        bright = brightness if mode == WMI_MODE_STATIC else 0
+        sent_ok = False
+        for z in WMI_CASE_ZONES:
+            data_val = pack_wmi_led_data(z, mode, bright)
+            if in_params is not None:
+                in_params.Properties_.Item("Data").Value = int(data_val)
+                wmi_obj.ExecMethod_("SetLED", in_params)
+            else:
+                wmi_obj.SetLED(int(data_val))
+            self.wmi_packet_count += 1
+            self.packet_count += 1
+            sent_ok = True
+        return sent_ok
+
+    def _wmi_worker_loop(self):
+        """Dedicated STA/MTA thread writing main case ON/OFF commands to WMI SetLED."""
+        if comtypes is None:
+            self.wmi_case_status = "NO_COMTYPES"
+            return
+
+        coinit_ok = False
+        try:
+            comtypes.CoInitialize()
+            coinit_ok = True
+        except Exception:
+            pass
+
+        try:
+            wmi_obj, in_params = self._connect_wmi_instance()
+            if wmi_obj is None:
+                return
+
+            # Probe permission on blackout write before marking ACTIVE
+            try:
+                self._send_wmi_case_zones_locked(wmi_obj, in_params, False, 0)
+            except Exception as exc:
+                err_msg = str(exc).lower()
+                if "access" in err_msg or "denied" in err_msg or "-2147217405" in err_msg:
+                    self.wmi_case_status = "NEEDS_ADMIN"
+                else:
+                    self.wmi_case_status = "UNAVAILABLE"
+                self.wmi_case_connected = False
+                return
+
+            self._wmi_obj = wmi_obj
+            self._wmi_in_params = in_params
+            self.wmi_case_connected = True
+            self.wmi_case_status = "ACTIVE"
+            with self.lock:
+                self.connected = True
+
+            last_sent_wmi = (False, 0)
+            seen_epoch = self._wmi_epoch
+
+            while self.running:
+                self._wmi_wake_event.wait(timeout=0.050)
+                with self._wmi_lock:
+                    self._wmi_wake_event.clear()
+                    if seen_epoch != self._wmi_epoch:
+                        seen_epoch = self._wmi_epoch
+                        last_sent_wmi = None
+                    w_target = self._wmi_target
+
+                if not self.running:
+                    break
+
+                with self.lock:
+                    is_en = self.enabled
+                if w_target is None:
+                    continue
+                if not is_en and w_target[0]:
+                    continue
+
+                if w_target == last_sent_wmi:
+                    continue
+
+                try:
+                    self._send_wmi_case_zones_locked(wmi_obj, in_params, w_target[0], w_target[1])
+                    last_sent_wmi = w_target
+                except Exception as exc:
+                    err_msg = str(exc).lower()
+                    if "access" in err_msg or "denied" in err_msg or "-2147217405" in err_msg:
+                        self.wmi_case_status = "NEEDS_ADMIN"
+                        self.wmi_case_connected = False
+                        break
+
+            # Ensure main case LEDs cut cleanly to off on shutdown
+            if self.wmi_case_connected:
+                try:
+                    self._send_wmi_case_zones_locked(wmi_obj, in_params, False, 0)
+                except Exception:
+                    pass
+        finally:
+            self._wmi_obj = None
+            self._wmi_in_params = None
+            if coinit_ok:
+                try:
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
+
     def _boost_color(self, rgb):
         """Color booster for smooth rave transitions."""
         return LegionLightingEngine.boost_color(rgb)
@@ -969,17 +1152,17 @@ class LenovoLegionManager:
             if not force_send and not is_enabled:
                 return False
 
-            # 1. T550 priority zones (0x11, 0x12) + T550 apply [0xCC, 0x28, 0x06] for <2ms fan response
+            # 1. T550 priority HID zones (0x10..0x13) + T550 apply [0xCC, 0x28, 0x0F] for <3ms multi-zone sync
             for z in TX_NATIVE_ZONE_ORDER:
                 pz = self.native_pkts.get(z)
                 if pz is not None:
                     if hid.HidD_SetFeature(h, ctypes.byref(pz), REPORT_LEN):
                         self.packet_count += 1
-                    if z == ZONE_CPU_COOLER and self.apply_t550_buf is not None:
+                    if z == ZONE_FRONT_UPPER and self.apply_t550_buf is not None:
                         if hid.HidD_SetFeature(h, ctypes.byref(self.apply_t550_buf), REPORT_LEN):
                             self.packet_count += 1
 
-            # T550 (0xC955) only uses 0x28 0x06; T750/other Lenovo desktops use 0x28 0x0F and 0x2D 0x07
+            # T550 (0xC955) only uses 0x28 0x0F; T750/other Lenovo desktops use 0x28 0x0F and 0x2D 0x07
             if pid == 0xC955 and not use_gb:
                 if self.apply_t550_buf is not None:
                     if hid.HidD_SetFeature(h, ctypes.byref(self.apply_t550_buf), REPORT_LEN):
@@ -1022,6 +1205,7 @@ class LenovoLegionManager:
             self.last_color = (0, 0, 0)
             self.last_state = state_label
             self._transmit_current_packets_locked(force_send=True)
+        self._push_wmi_case_state(False, 0)
 
     def _worker_loop(self):
         """Dedicated event-driven background worker writing strobe & blackout packets to USB HID."""
@@ -1113,6 +1297,16 @@ class LenovoLegionManager:
                 self._update_packet_structs(target_rgb1, target_rgb2, full_brilliance=full_brilliance)
                 self._transmit_current_packets_locked(force_send=False)
 
+            if is_blackout:
+                self._push_wmi_case_state(False, 0)
+            else:
+                if full_brilliance:
+                    wmi_bright = 4
+                else:
+                    max_lum = max(target_rgb1[0], target_rgb1[1], target_rgb1[2], target_rgb2[0], target_rgb2[1], target_rgb2[2])
+                    wmi_bright = max(1, min(4, int((max_lum / 255.0) * 4) + (1 if max_lum > 12 else 0)))
+                self._push_wmi_case_state(True, wmi_bright)
+
     def toggle_enabled(self):
         """Toggle Lenovo Legion PC RGB lighting on/off."""
         with self.lock:
@@ -1127,10 +1321,14 @@ class LenovoLegionManager:
                 self._pending_beat_colors = None
                 self.engine.flash_timer = 0.0
 
+        with self._wmi_lock:
+            self._wmi_epoch += 1
+
         if not is_enabled:
             self._send_blackout(state_label="DISABLED")
         else:
             self._wake_event.set()
+            self._wmi_wake_event.set()
         return is_enabled
 
     def get_telemetry(self):
@@ -1150,12 +1348,16 @@ class LenovoLegionManager:
             "color": getattr(self, "last_color", (0, 0, 0)),
             "state": getattr(self, "last_state", "IDLE"),
             "packets": getattr(self, "packet_count", 0),
+            "wmi_case_connected": getattr(self, "wmi_case_connected", False),
+            "wmi_case_status": getattr(self, "wmi_case_status", "UNAVAILABLE"),
+            "wmi_packets": getattr(self, "wmi_packet_count", 0),
         }
 
     def stop(self):
-        """Shutdown worker thread, blackout LEDs, and release USB handle."""
+        """Shutdown worker threads, blackout LEDs, and release USB handle."""
         self.running = False
         self._wake_event.set()
+        self._wmi_wake_event.set()
         try:
             while not self.color_queue.empty():
                 try:
@@ -1168,6 +1370,12 @@ class LenovoLegionManager:
         if hasattr(self, "worker_thread") and self.worker_thread.is_alive():
             try:
                 self.worker_thread.join(timeout=0.25)
+            except Exception:
+                pass
+
+        if hasattr(self, "wmi_thread") and self.wmi_thread is not None and self.wmi_thread.is_alive():
+            try:
+                self.wmi_thread.join(timeout=0.25)
             except Exception:
                 pass
 

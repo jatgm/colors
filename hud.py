@@ -2528,7 +2528,9 @@ class HUD:
                 l_col = l_telem.get("color", (0, 0, 0))
                 l_hex = f"#{int(l_col[0]):02X}{int(l_col[1]):02X}{int(l_col[2]):02X}"
                 l_pkts = l_telem.get("packets", 0)
-                l_str = f"PC: [{l_en}] {l_hex} ({l_pkts:,} pkts)"
+                w_st = l_telem.get("wmi_case_status", "")
+                w_tag = " | Case:WMI" if w_st == "ACTIVE" else (" | Case:Admin" if w_st == "NEEDS_ADMIN" else "")
+                l_str = f"PC: [{l_en}] {l_hex}{w_tag} ({l_pkts:,} pkts)"
                 l_surf = self.font_tiny.render(l_str, True, (0, 190, 255))
 
             right_reserved = (k_surf.get_width() + 12 if k_surf else 0) + (l_surf.get_width() + 12 if l_surf else 0)
@@ -2558,12 +2560,19 @@ class HUD:
             l_pkts = l_telem.get("packets", 0)
             l_name = l_telem.get("name", "Lenovo Legion RGB")
             l_en = "ONLINE" if l_telem.get("enabled", True) else "OFF"
+            w_st = l_telem.get("wmi_case_status", "")
+            w_tag = " | Case: WMI ON/OFF" if w_st == "ACTIVE" else (" | Case: Admin Req" if w_st == "NEEDS_ADMIN" else "")
             pygame.draw.rect(c_surf, (min(255, max(0, l_col[0])), min(255, max(0, l_col[1])), min(255, max(0, l_col[2]))), (hw_rect.x + 8, hw_rect.y + 6, 12, 12), border_radius=2)
             pygame.draw.rect(c_surf, (255, 255, 255), (hw_rect.x + 8, hw_rect.y + 6, 12, 12), width=1, border_radius=2)
-            l_str = f"LEGION PC: {l_name} [{l_en}] | State: {l_state} | Active LED: {l_hex} ({l_col[0]},{l_col[1]},{l_col[2]}) | Dispatched: {l_pkts:,} HID pkts"
+            l_str = f"LEGION PC: {l_name} [{l_en}] | State: {l_state} | Active LED: {l_hex}{w_tag} | Dispatched: {l_pkts:,} pkts"
             c_surf.blit(self.font_tiny.render(l_str, True, (210, 230, 250)), (hw_rect.x + 26, hw_rect.y + 4))
         else:
             c_surf.blit(self.font_tiny.render("PERIPHERAL BUS: Standby / Scanning HID Controllers (Press C / Shift+C to toggle hardware)", True, (120, 145, 175)), (hw_rect.x + 8, hw_rect.y + 4))
+
+        if l_telem and l_telem.get("wmi_case_status") == "NEEDS_ADMIN" and not getattr(self, "_logged_legion_wmi_admin", False):
+            self._logged_legion_wmi_admin = True
+            t_now = time.strftime("%H:%M:%S", time.localtime(time.time()))
+            self.chroma_logs.append(f"[{t_now}.000] [LEGION] Main case Y-logo/bezel (WMI SetLED) needs Run as Admin (use run_admin.bat); HID fans active")
 
         # 4. Live Chronological Rationale Decision Stream (Bottom section)
         term_y = hw_y + hw_h + 5

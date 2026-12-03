@@ -1039,6 +1039,155 @@ class TestHardwareSyncWithAlbumArt(unittest.TestCase):
         needed = 26 + rendered_widths[mouse_texts[-1]] + 10 + rendered_widths[kbd_texts[-1]] + 12 + rendered_widths[pc_texts[-1]] + 8
         self.assertLess(needed, hw_w, f"Hardware strip overflowed {hw_w}px (needed {needed}px)")
 
+    def test_t550_apply_mask_0x0f_covers_all_hid_zones(self):
+        """Verify T550 (0xC955) apply mask is 0x0F (zones 0x10..0x13) and zone 0x13 precedes apply."""
+        from unittest.mock import patch
+        import ctypes
+        from lenovo_legion import (
+            LenovoLegionManager,
+            LENOVO_VID,
+            CMD_APPLY_PRIMARY,
+            CMD_APPLY_T550_MASK,
+            ZONE_FRONT_ACCENT,
+            ZONE_REAR_FAN,
+            ZONE_CPU_COOLER,
+            ZONE_FRONT_UPPER,
+        )
+
+        self.assertEqual(CMD_APPLY_T550_MASK, 0x0F)
+        with patch.object(LenovoLegionManager, "_connect", return_value=None):
+            mgr = LenovoLegionManager()
+        try:
+            writes = []
+
+            class MockHid:
+                def HidD_SetFeature(self, handle, ref, length):
+                    raw = bytes((ctypes.c_uint8 * length).from_address(ctypes.addressof(ref._obj)))
+                    writes.append((raw[1], raw[2]))
+                    return 1
+
+            mgr.hid = MockHid()
+            mgr.kernel32 = None
+            mgr.handle = 999
+            mgr.vendor_id = LENOVO_VID
+            mgr.product_id = 0xC955
+            mgr._use_gigabyte_protocol = False
+            mgr.connected = True
+
+            mgr._transmit_current_packets(force_send=True)
+            cmds = [w[0] for w in writes]
+            apply_idx = cmds.index(CMD_APPLY_PRIMARY)
+            for req_z in (ZONE_FRONT_ACCENT, ZONE_REAR_FAN, ZONE_CPU_COOLER, ZONE_FRONT_UPPER):
+                self.assertIn(req_z, cmds[:apply_idx], f"Expected HID zone 0x{req_z:02X} before 0x28 0x0F apply")
+            self.assertEqual(writes[apply_idx], (CMD_APPLY_PRIMARY, 0x0F))
+        finally:
+            mgr.connected = False
+            mgr.handle = None
+            mgr.stop()
+
+    def test_wmi_case_controller_on_off_strobing_and_disable(self):
+        """Verify Lenovo WMI case lighting packs 0x040201/0x040202 ON and 0x000101/0x000102 OFF and handles disable."""
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from lenovo_legion import (
+            LenovoLegionManager,
+            pack_wmi_led_data,
+            WMI_CASE_ZONES,
+            WMI_MODE_OFF,
+            WMI_MODE_STATIC,
+        )
+        import config
+
+        self.assertEqual(pack_wmi_led_data(1, WMI_MODE_STATIC, 4), 0x040201)
+        self.assertEqual(pack_wmi_led_data(2, WMI_MODE_STATIC, 4), 0x040202)
+        self.assertEqual(pack_wmi_led_data(1, WMI_MODE_OFF, 0), 0x000101)
+        self.assertEqual(pack_wmi_led_data(2, WMI_MODE_OFF, 0), 0x000102)
+
+        wmi_calls = []
+
+        class FakeProp:
+            def __init__(self):
+                self.Value = 0
+
+        class FakeProps:
+            def __init__(self, prop):
+                self._prop = prop
+
+            def Item(self, key):
+                return self._prop
+
+        class FakeInParams:
+            def __init__(self):
+                self._prop = FakeProp()
+                self.Properties_ = FakeProps(self._prop)
+
+        class FakeWmiObj:
+            def Methods_(self, name):
+                class M:
+                    InParameters = SimpleNamespace(SpawnInstance_=lambda: FakeInParams())
+                return M()
+
+            def ExecMethod_(self, name, in_p):
+                wmi_calls.append(in_p._prop.Value)
+
+        with patch.object(LenovoLegionManager, "_connect", return_value=None):
+            mgr = LenovoLegionManager()
+        try:
+            with patch.object(mgr, "_connect_wmi_instance", return_value=(FakeWmiObj(), FakeInParams())):
+                mgr._start_wmi_worker()
+                time.sleep(0.06)
+                self.assertTrue(mgr.wmi_case_connected)
+                self.assertEqual(mgr.wmi_case_status, "ACTIVE")
+                # Startup probes with OFF across zones 1 & 2
+                self.assertIn(0x000101, wmi_calls)
+                self.assertIn(0x000102, wmi_calls)
+
+                wmi_calls.clear()
+                vis = SimpleNamespace(
+                    kick_intensity=1.0, snare_intensity=0.0,
+                    palette_colors=[(0, 220, 255)], solid_color_active=False,
+                    solid_color=(255, 0, 0), safe_mode=False,
+                    mode=config.MODE_COLORS_2_0, peripheral_flash_id=1,
+                    burst_remaining=0, burst_is_on=True,
+                )
+                mgr.set_colors((0, 220, 255), (0, 220, 255), strobe_cut=True, audio_state={"is_kick": True}, visualizer=vis)
+                time.sleep(0.04)
+                self.assertIn(0x040201, wmi_calls)
+                self.assertIn(0x040202, wmi_calls)
+
+                # Toggle off cuts case to OFF even while enabled=False
+                wmi_calls.clear()
+                mgr.toggle_enabled()
+                time.sleep(0.05)
+                self.assertFalse(mgr.enabled)
+                self.assertIn(0x000101, wmi_calls)
+                self.assertIn(0x000102, wmi_calls)
+        finally:
+            mgr.stop()
+
+    def test_wmi_case_access_denied_graceful_fallback(self):
+        """Verify Access Denied from root\\wmi cleanly marks NEEDS_ADMIN without crashing."""
+        from unittest.mock import patch
+        from lenovo_legion import LenovoLegionManager
+
+        class DeniedWmiObj:
+            def Methods_(self, name):
+                return None
+
+            def SetLED(self, val):
+                raise PermissionError("(-2147217405, 'Access is denied')")
+
+        with patch.object(LenovoLegionManager, "_connect", return_value=None):
+            mgr = LenovoLegionManager()
+        try:
+            with patch.object(mgr, "_connect_wmi_instance", return_value=(DeniedWmiObj(), None)):
+                mgr._start_wmi_worker()
+                time.sleep(0.06)
+                self.assertFalse(mgr.wmi_case_connected)
+                self.assertEqual(mgr.wmi_case_status, "NEEDS_ADMIN")
+        finally:
+            mgr.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

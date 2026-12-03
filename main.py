@@ -121,14 +121,15 @@ class ColorsApp:
                 winmm = None
 
         self.audio_mgr.start()
-        last_time = time.time()
+        last_perf = time.perf_counter()
         last_host_sync_time = 0.0
 
         try:
             while self.running:
                 now = time.time()
-                dt = min(0.1, max(0.001, now - last_time))
-                last_time = now
+                now_perf = time.perf_counter()
+                dt = min(0.1, max(0.001, now_perf - last_perf))
+                last_perf = now_perf
 
                 # 1. Process Event Queue
                 for event in pygame.event.get():
@@ -451,7 +452,11 @@ class ColorsApp:
                     audio_state=audio_state, is_dual=self.is_dual, visualizer=self.visualizer
                 )
                 self.happylighting_mgr.set_colors(
-                    col_left, col_right, strobe_cut=is_strobe, flash_id=self.visualizer.peripheral_flash_id
+                    col_left,
+                    col_right,
+                    strobe_cut=is_strobe,
+                    flash_id=self.visualizer.peripheral_flash_id,
+                    flash_duration=self.visualizer._get_peripheral_hold_duration(1.0),
                 )
                 self.lenovo_mgr.set_colors(
                     col_left, col_right, strobe_cut=is_strobe,
@@ -466,9 +471,9 @@ class ColorsApp:
                     is_drop = audio_state.get("is_drop", False)
                     has_beat = bool(is_kick or is_snare or is_hihat or is_drop)
 
-                    # Stream at 50 Hz OR immediately upon any beat event
-                    if has_beat or (now - last_host_sync_time >= 0.020):
-                        last_host_sync_time = now
+                    # Stream at ~83 Hz OR immediately upon any beat event
+                    if has_beat or (now_perf - last_host_sync_time >= 0.012):
+                        last_host_sync_time = now_perf
                         packet = self.visualizer.get_sync_packet(audio_state, is_beat_event=has_beat)
                         self.sync_mgr.broadcast_beat(packet)
 

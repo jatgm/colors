@@ -1261,6 +1261,141 @@ class TestHardwareSyncWithAlbumArt(unittest.TestCase):
         finally:
             mgr.stop()
 
+    def test_audio_capture_low_latency_hop_and_sliding_window(self):
+        """AudioCaptureManager processes 256-frame (~5.8ms) hops on a full 1024-sample FFT window."""
+        import numpy as np
+        from unittest.mock import patch
+        from audio_capture import AudioCaptureManager, AUDIO_HOP_SIZE
+
+        self.assertEqual(AUDIO_HOP_SIZE, 256)
+        with patch.object(AudioCaptureManager, "refresh_devices", return_value=None):
+            mgr = AudioCaptureManager()
+
+        hop_calls = []
+
+        class FakeRecorder:
+            def __init__(self, mgr_ref):
+                self._mgr = mgr_ref
+                self._count = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def record(self, numframes):
+                hop_calls.append(numframes)
+                self._count += 1
+                if self._count >= 4:
+                    self._mgr.running = False
+                t = np.linspace(0, numframes / 44100.0, numframes, endpoint=False)
+                return (np.sin(2 * np.pi * 60.0 * t) * 0.5).astype(np.float32)
+
+        class FakeDevice:
+            def recorder(self, samplerate=44100, blocksize=None):
+                return FakeRecorder(mgr)
+
+        mgr.devices = [FakeDevice()]
+        mgr.current_device_index = 0
+        mgr.demo_mode = False
+        mgr.running = True
+
+        window_lengths = []
+        orig_process = mgr.detector.process_audio
+
+        def spy_process(chunk):
+            window_lengths.append(len(chunk))
+            return orig_process(chunk)
+
+        with patch.object(mgr.detector, "process_audio", side_effect=spy_process):
+            mgr._capture_worker()
+
+        self.assertEqual(hop_calls, [256, 256, 256, 256])
+        self.assertEqual(window_lengths, [1024, 1024, 1024, 1024])
+
+    def test_happylighting_skips_redundant_loop_wakeups(self):
+        """HappyLightingManager only wakes the BLE event loop on actual state or flash_id changes."""
+        from unittest.mock import patch
+        from happylighting import HappyLightingManager
+
+        with patch.object(HappyLightingManager, "_worker_thread_main", return_value=None):
+            mgr = HappyLightingManager(auto_discover=False)
+        mgr.enabled = True
+        mgr.running = True
+
+        wake_calls = []
+
+        class FakeLoop:
+            def is_running(self):
+                return True
+
+            def call_soon_threadsafe(self, fn):
+                wake_calls.append(fn)
+
+        class FakeEvent:
+            def set(self):
+                pass
+
+        mgr._loop = FakeLoop()
+        mgr._event = FakeEvent()
+
+        # Repeating identical frame does not spam asyncio wakeups
+        mgr.set_colors((255, 0, 80), strobe_cut=True, flash_id=1)
+        mgr.set_colors((255, 0, 80), strobe_cut=True, flash_id=1)
+        mgr.set_colors((255, 0, 80), strobe_cut=True, flash_id=1)
+        self.assertEqual(len(wake_calls), 1)
+
+        # New flash_id re-triggers wake immediately even with same RGB
+        mgr.set_colors((255, 0, 80), strobe_cut=True, flash_id=2)
+        self.assertEqual(len(wake_calls), 2)
+
+        # Blackout edge wakes immediately
+        mgr.set_colors((0, 0, 0), strobe_cut=True, flash_id=2)
+        self.assertEqual(len(wake_calls), 3)
+
+    def test_decay_sync_cuts_peripherals_when_screen_decays(self):
+        """Peripherals scale hold duration with decay_rate and cut black when screen finishes decaying."""
+        from visualizer import VisualizerEngine
+        from razer_chroma import MouseLightingEngine
+        from lenovo_legion import LegionLightingEngine
+
+        vis = VisualizerEngine(1920, 1080)
+        vis.set_decay_rate(32.0)
+        self.assertLess(vis._get_peripheral_hold_duration(1.0), 0.065)
+
+        vis.trigger_kick()
+        vis.kick_intensity = 0.0
+        vis.snare_intensity = 0.0
+        vis.hihat_intensity = 0.0
+        vis.drop_intensity = 0.0
+        vis.burst_remaining = 0
+        c_l, c_r, st = vis.get_peripheral_colors()
+        self.assertEqual((c_l, c_r), ((0, 0, 0), (0, 0, 0)))
+
+        vis_state = {
+            "mode": vis.mode,
+            "decay": 32.0,
+            "kick_intensity": 0.0,
+            "snare_intensity": 0.0,
+            "burst_remaining": 0,
+            "burst_is_on": True,
+        }
+        m_eng = MouseLightingEngine()
+        l_eng = LegionLightingEngine()
+        # Simulate flash started while screen was hot, then screen finishes decaying to (0, 0, 0)
+        m_eng.generate_color(0.016, (255, 0, 0), (255, 0, 0), strobe_cut=True, audio_state={"is_kick": True}, vis_state={**vis_state, "kick_intensity": 1.0})
+        l_eng.generate_colors(0.016, (255, 0, 0), (255, 0, 0), strobe_cut=True, audio_state={"is_kick": True}, vis_state={**vis_state, "kick_intensity": 1.0})
+        self.assertLess(m_eng.flash_duration, 0.065)
+        self.assertLess(l_eng.flash_duration, 0.065)
+
+        m_off = m_eng.generate_color(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={}, vis_state=vis_state)
+        l_off1, l_off2, _ = l_eng.generate_colors(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=False, audio_state={}, vis_state=vis_state)
+        self.assertEqual(m_off, (0, 0, 0))
+        self.assertEqual((l_off1, l_off2), ((0, 0, 0), (0, 0, 0)))
+        self.assertEqual(m_eng.flash_timer, 0.0)
+        self.assertEqual(l_eng.flash_timer, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

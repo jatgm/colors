@@ -354,6 +354,8 @@ class MouseLightingEngine:
         now = time.perf_counter()
         m_mode = vis_state.get("mode", "") if vis_state else ""
         safe_mode = bool(vis_state and vis_state.get("safe_mode", False))
+        decay_val = float(vis_state.get("decay", 16.0)) if vis_state else 16.0
+        hold_kick = max(0.036, min(0.110, 0.038 + 0.67 / max(8.0, decay_val)))
 
         is_smooth_mode = (
             safe_mode
@@ -431,7 +433,7 @@ class MouseLightingEngine:
                 min(255, int(round(base_c[1] * scale))),
                 min(255, int(round(base_c[2] * scale))),
             )
-            self.flash_duration = 0.080
+            self.flash_duration = hold_kick
             self.flash_timer = self.flash_duration
             self.last_state = "KICK IMPACT"
             self.last_color = self.flash_color
@@ -449,7 +451,7 @@ class MouseLightingEngine:
                 min(255, int(round(sec_c[1] * scale_s))),
                 min(255, int(round(sec_c[2] * scale_s))),
             )
-            self.flash_duration = 0.065
+            self.flash_duration = max(0.028, hold_kick * 0.78)
             self.flash_timer = self.flash_duration
             self.last_state = "SNARE ACCENT"
             self.last_color = self.flash_color
@@ -474,7 +476,7 @@ class MouseLightingEngine:
                 min(255, int(round(hi_c[1] * scale_h))),
                 min(255, int(round(hi_c[2] * scale_h))),
             )
-            self.flash_duration = 0.045
+            self.flash_duration = max(0.022, hold_kick * 0.55)
             self.flash_timer = self.flash_duration
             self.last_state = "HIHAT PULSE"
             self.last_color = self.flash_color
@@ -483,10 +485,18 @@ class MouseLightingEngine:
         if new_flash:
             return self.flash_color
 
-        # 3. In strobe modes: sharp zero-lag cuts to black during off-beats and burst blackouts
+        # 3. In strobe modes: sharp zero-lag cuts to black during off-beats, paused, or decayed screen frames
         if is_strobe_mode:
-            # Chopped blackout during burst pulse off-phases (Martin Atomic simulation)
-            if max(col_left) == 0 and max(col_right) == 0 and strobe_cut:
+            screen_finished = bool(
+                vis_state is not None
+                and max(col_left) == 0
+                and max(col_right) == 0
+                and vis_state.get("burst_remaining", 0) <= 0
+                and float(vis_state.get("kick_intensity", 0.0)) <= 0.015
+                and float(vis_state.get("snare_intensity", 0.0)) <= 0.015
+            )
+            # Chopped blackout during burst pulse off-phases or when screen already decayed black
+            if (max(col_left) == 0 and max(col_right) == 0 and strobe_cut) or screen_finished:
                 self.flash_timer = 0.0
                 self.last_state = "OFF-BEAT BLACKOUT"
                 self.last_color = (0, 0, 0)
@@ -508,11 +518,11 @@ class MouseLightingEngine:
         self.flash_timer = 0.0
         base_col = col_right if max(col_right) > 0 else col_left
         max_c = max(base_col)
-        if max_c <= 0:
+        if max_c <= 4:
             self.last_state = "OFF-BEAT BLACKOUT"
             self.last_color = (0, 0, 0)
             return (0, 0, 0)
-        target_max = min(65, max(15, int(max_c * 0.28)))
+        target_max = min(65, max(15, int(max_c * 0.28))) if max_c >= 15 else max_c
         scale = target_max / max_c
         col = (min(255, int(base_col[0] * scale)), min(255, int(base_col[1] * scale)), min(255, int(base_col[2] * scale)))
         self.last_state = "SMOOTH GLOW"
@@ -860,10 +870,13 @@ class RazerChromaManager:
         """Color booster for physical Razer RGB LEDs during smooth rave modes."""
         r, g, b = rgb
         max_c = max(r, g, b)
-        if max_c <= 0:
+        if max_c <= 4:
             return (0, 0, 0)
-        norm = max_c / 255.0
-        target_max = 60 + int(norm * 195)
+        if max_c < 18:
+            target_max = int(max_c * (60.0 / 18.0))
+        else:
+            norm = max_c / 255.0
+            target_max = 60 + int(norm * 195)
         scale = target_max / max(1, max_c)
         return (min(255, int(r * scale)), min(255, int(g * scale)), min(255, int(b * scale)))
 
@@ -891,6 +904,8 @@ class RazerChromaManager:
                 "flash_id": getattr(visualizer, "peripheral_flash_id", None),
                 "burst_remaining": getattr(visualizer, "burst_remaining", 0),
                 "burst_is_on": getattr(visualizer, "burst_is_on", True),
+                "is_audio_silent": getattr(visualizer, "is_audio_silent", False),
+                "is_paused": getattr(visualizer, "is_paused", False),
             }
 
         # Dispatch directly to dedicated mouse strobe worker with latched beat accumulation
@@ -957,16 +972,16 @@ class RazerChromaManager:
 
         def _pace_mouse_hid():
             elapsed_hid = time.perf_counter() - last_hid_write_time
-            if elapsed_hid < 0.004:
-                time.sleep(0.004 - elapsed_hid)
+            if elapsed_hid < 0.0012:
+                time.sleep(0.0012 - elapsed_hid)
 
         while self.running:
             # Wait for next frame or until active flash timer expires so blackout cuts are deterministic
             flash_rem = getattr(self.mouse_engine, "flash_timer", 0.0)
             if flash_rem > 0.0:
-                wait_timeout = max(0.002, min(0.010, flash_rem))
+                wait_timeout = max(0.001, min(0.008, flash_rem))
             else:
-                wait_timeout = 0.050
+                wait_timeout = 0.025
 
             woke = self._mouse_event.wait(timeout=wait_timeout)
 
@@ -1036,7 +1051,7 @@ class RazerChromaManager:
                                     sent_any = True
                                 last_hid_write_time = time.perf_counter()
                                 if getattr(dev, "has_scroll_wheel", False):
-                                    time.sleep(0.004)
+                                    time.sleep(0.0012)
                                     if not self.running or not self.enabled:
                                         break
                                     rep_sw_b = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
@@ -1071,7 +1086,7 @@ class RazerChromaManager:
                                     sent_any = True
                                 last_hid_write_time = time.perf_counter()
                                 if getattr(dev, "has_scroll_wheel", False):
-                                    time.sleep(0.004)
+                                    time.sleep(0.0012)
                                     if not self.running or not self.enabled:
                                         break
                                     rep_sw = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, m_col[0], m_col[1], m_col[2]], txn=0x3F)
@@ -1126,7 +1141,7 @@ class RazerChromaManager:
 
         while self.running:
             now_perf = time.perf_counter()
-            dt = max(0.005, min(0.05, now_perf - last_loop_time))
+            dt = max(0.001, min(0.05, now_perf - last_loop_time))
             last_loop_time = now_perf
 
             try:
@@ -1197,7 +1212,7 @@ class RazerChromaManager:
                                 last_sent_row_bytes = [None] * 6
                         else:
                             was_kbd_blackout = False
-                            has_drawn = False
+                            changed_rows = []
                             for r in range(6):
                                 r_bytes = matrix[r].tobytes()
                                 if r_bytes != last_sent_row_bytes[r]:
@@ -1207,19 +1222,18 @@ class RazerChromaManager:
                                     for i in range(3, 89):
                                         crc ^= buf_r[i]
                                     buf_r[89] = crc
-                                    with d_lock:
+                                    changed_rows.append((r, r_bytes))
+                            if changed_rows:
+                                with d_lock:
+                                    for r, r_bytes in changed_rows:
                                         if not self.running or not self.enabled:
                                             break
                                         self.hid.HidD_SetFeature(dev.handle, cbuf_rows[r], 91)
-                                    last_sent_row_bytes[r] = r_bytes
-                                    self.kbd_packet_count += 1
-                                    has_drawn = True
-                            if has_drawn:
-                                with d_lock:
-                                    if not self.running or not self.enabled:
-                                        break
-                                    self.hid.HidD_SetFeature(dev.handle, cbuf_draw, 91)
-                                self.kbd_packet_count += 1
+                                        last_sent_row_bytes[r] = r_bytes
+                                        self.kbd_packet_count += 1
+                                    if self.running and self.enabled:
+                                        self.hid.HidD_SetFeature(dev.handle, cbuf_draw, 91)
+                                        self.kbd_packet_count += 1
                     except Exception:
                         pass
 

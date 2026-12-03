@@ -621,6 +621,11 @@ class VisualizerEngine:
         self.last_eff_intensity_0 *= factor
         self.last_eff_intensity_1 *= factor
 
+    def _get_peripheral_hold_duration(self, scale=1.0):
+        """Scale peripheral flash hold window with screen decay_rate so LEDs fade with the monitor."""
+        base_sec = max(0.036, min(0.110, 0.038 + 0.67 / max(8.0, float(getattr(self, "decay_rate", DEFAULT_DECAY_RATE)))))
+        return max(0.025, min(0.125, base_sec * scale))
+
     def get_peripheral_colors(self):
         """Calculate exact synchronized peripheral RGB colors for Razer hardware.
         Returns ((r_left, g_left, b_left), (r_right, g_right, b_right), is_strobe_mode).
@@ -643,8 +648,15 @@ class VisualizerEngine:
         if not is_strobe:
             return self.last_render_rgb_0, self.last_render_rgb_1, False
 
-        # Active strobe flash window
-        is_flash_active = (time.perf_counter() < self.peripheral_flash_until)
+        # Active strobe flash window (locked to burst train or active screen decay)
+        screen_flash_alive = (
+            self.burst_remaining > 0
+            or self.kick_intensity > 0.015
+            or self.snare_intensity > 0.015
+            or self.hihat_intensity > 0.015
+            or self.drop_intensity > 0.015
+        )
+        is_flash_active = (time.perf_counter() < self.peripheral_flash_until) and screen_flash_alive
 
         # Chopped blackout during burst train off-phases (Martin Atomic simulation)
         if self.burst_remaining > 0 and not self.burst_is_on:
@@ -774,9 +786,9 @@ class VisualizerEngine:
             sec_idx = (self.color_step + len(self.palette_colors) // 2) % len(self.palette_colors)
             self.secondary_color = self.palette_colors[sec_idx]
 
-        # Arm peripheral flash for 80ms with full saturated palette color
+        # Arm peripheral flash scaled to current screen decay_rate
         self.peripheral_flash_id += 1
-        self.peripheral_flash_until = time.perf_counter() + 0.080
+        self.peripheral_flash_until = time.perf_counter() + self._get_peripheral_hold_duration(1.0)
         if self.mode == MODE_MONOCHROME:
             self.peripheral_flash_color_left = (255, 255, 255)
             self.peripheral_flash_color_right = (255, 255, 255)
@@ -803,11 +815,12 @@ class VisualizerEngine:
         self.snare_hold_timer = 0.030
         if self.overdrive_mode:
             self.burst_remaining = max(self.burst_remaining, 2)
-        # Arm peripheral and PC flash for 60ms accent if not in an active longer flash
+        # Arm peripheral and PC flash scaled to screen decay if not in an active longer flash
         now = time.perf_counter()
-        if now + 0.060 > self.peripheral_flash_until:
+        snare_dur = self._get_peripheral_hold_duration(0.75)
+        if now + snare_dur > self.peripheral_flash_until:
             self.peripheral_flash_id += 1
-            self.peripheral_flash_until = now + 0.060
+            self.peripheral_flash_until = now + snare_dur
             if self.mode == MODE_MONOCHROME:
                 self.peripheral_flash_color_left = (255, 255, 255)
                 self.peripheral_flash_color_right = (255, 255, 255)
@@ -832,11 +845,12 @@ class VisualizerEngine:
         self.is_audio_silent = False
         self.hihat_intensity = 1.0
         self.hihat_hold_timer = 0.020
-        # Arm peripheral flash for 35ms micro-sparkle if not in an active longer kick flash
+        # Arm peripheral flash for hi-hat sparkle scaled to decay if not in an active longer flash
         now = time.perf_counter()
-        if now + 0.035 > self.peripheral_flash_until:
+        hi_dur = self._get_peripheral_hold_duration(0.45)
+        if now + hi_dur > self.peripheral_flash_until:
             self.peripheral_flash_id += 1
-            self.peripheral_flash_until = now + 0.035
+            self.peripheral_flash_until = now + hi_dur
             if self.mode == MODE_MONOCHROME:
                 hi_col = (255, 255, 255)
             elif self.mode == MODE_RED_ONLY:
@@ -858,9 +872,9 @@ class VisualizerEngine:
         self.shockwave_active = True
         self.shockwave_radius = 0.0
 
-        # Massive bass drop: 90ms blast
+        # Massive bass drop blast scaled to decay rate
         self.peripheral_flash_id += 1
-        self.peripheral_flash_until = time.perf_counter() + 0.090
+        self.peripheral_flash_until = time.perf_counter() + self._get_peripheral_hold_duration(1.12)
         drop_col = (255, 0, 0) if self.mode == MODE_RED_ONLY else (255, 255, 255)
         self.peripheral_flash_color_left = drop_col
         self.peripheral_flash_color_right = drop_col

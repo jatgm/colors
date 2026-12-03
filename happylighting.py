@@ -78,6 +78,7 @@ class HappyLightingManager:
         # State tracking for instant event dispatch and guaranteed strobe edge triggers
         self._target_color = (0, 0, 0)
         self._target_strobe = True
+        self._target_flash_duration = 0.080
         self._flash_trigger_id = 0
         self._last_cmd_color = (0, 0, 0)
         self._last_cmd_strobe = True
@@ -96,7 +97,7 @@ class HappyLightingManager:
         self._thread = threading.Thread(target=self._worker_thread_main, daemon=True, name="HappyLightingWorker")
         self._thread.start()
 
-    def set_colors(self, rgb, secondary_rgb=None, strobe_cut=True, flash_id=None):
+    def set_colors(self, rgb, secondary_rgb=None, strobe_cut=True, flash_id=None, flash_duration=None):
         """Push target RGB color from visualizer to room light (non-blocking, freshest frame only).
         Supports dual-zone colors for multi-monitor alternating sync: dynamically tracks
         the active flashing side with zero latency and alternates saturated contrast colors.
@@ -147,10 +148,16 @@ class HappyLightingManager:
         # Perceptual vibrance and forward-voltage boost for smooth/ambient LED lighting
         if not strobe_cut and max(c) > 0:
             max_c = max(c)
-            norm = max_c / 255.0
-            target_max = 60 + int(norm * 195)
-            scale = target_max / max(1, max_c)
-            c = (min(255, int(c[0] * scale)), min(255, int(c[1] * scale)), min(255, int(c[2] * scale)))
+            if max_c <= 4:
+                c = (0, 0, 0)
+            else:
+                if max_c < 18:
+                    target_max = int(max_c * (60.0 / 18.0))
+                else:
+                    norm = max_c / 255.0
+                    target_max = 60 + int(norm * 195)
+                scale = target_max / max(1, max_c)
+                c = (min(255, int(c[0] * scale)), min(255, int(c[1] * scale)), min(255, int(c[2] * scale)))
 
         with self.lock:
             # Trigger ID edge tracking
@@ -167,24 +174,32 @@ class HappyLightingManager:
             if is_new_flash:
                 self._flash_trigger_id += 1
 
+            state_changed = (
+                is_new_flash
+                or c != self._last_cmd_color
+                or strobe_cut != getattr(self, "_last_cmd_strobe", True)
+            )
             self._last_cmd_color = c
             self._last_cmd_strobe = strobe_cut
             self._target_color = c
             self._target_strobe = strobe_cut
+            if flash_duration is not None:
+                self._target_flash_duration = max(0.035, min(0.120, float(flash_duration)))
 
         # Keep color_queue populated for backwards compatibility with test assertions
-        try:
-            while not self.color_queue.empty():
-                self.color_queue.get_nowait()
-        except Exception:
-            pass
-        try:
-            self.color_queue.put_nowait((c, strobe_cut))
-        except Exception:
-            pass
+        if state_changed or self.color_queue.empty():
+            try:
+                while not self.color_queue.empty():
+                    self.color_queue.get_nowait()
+            except Exception:
+                pass
+            try:
+                self.color_queue.put_nowait((c, strobe_cut))
+            except Exception:
+                pass
 
-        # Zero-latency event wake-up to eliminate polling delay
-        if self._loop and self._event and self._loop.is_running():
+        # Zero-latency event wake-up to eliminate polling delay (skip redundant 165Hz wakes)
+        if state_changed and self._loop and self._event and self._loop.is_running():
             self._loop.call_soon_threadsafe(self._event.set)
 
     def toggle_enabled(self):
@@ -296,6 +311,7 @@ class HappyLightingManager:
                         with self.lock:
                             target_color = self._target_color
                             target_strobe = self._target_strobe
+                            target_dur = self._target_flash_duration
                             flash_id = self._flash_trigger_id
 
                         has_pending = False
@@ -305,13 +321,13 @@ class HappyLightingManager:
                             has_pending = True
                         elif target_color == (0, 0, 0) and last_sent_color != (0, 0, 0):
                             has_pending = True
-                        elif not target_strobe and target_color != last_sent_color and (now - last_write_time >= 0.020):
+                        elif not target_strobe and target_color != last_sent_color and (now - last_write_time >= 0.015):
                             has_pending = True
 
                         if not has_pending:
-                            wait_timeout = 0.030
+                            wait_timeout = 0.025
                             if flash_end_time > now:
-                                wait_timeout = max(0.002, flash_end_time - now)
+                                wait_timeout = max(0.001, flash_end_time - now)
 
                             self._event.clear()
                             try:
@@ -326,6 +342,7 @@ class HappyLightingManager:
                             with self.lock:
                                 target_color = self._target_color
                                 target_strobe = self._target_strobe
+                                target_dur = self._target_flash_duration
                                 flash_id = self._flash_trigger_id
 
                         to_send = None
@@ -334,7 +351,7 @@ class HappyLightingManager:
                         if target_strobe and target_color != (0, 0, 0) and flash_id != last_handled_flash_id:
                             to_send = target_color
                             last_handled_flash_id = flash_id
-                            flash_end_time = now + 0.080  # 80ms peak strobe duration matches screen
+                            flash_end_time = now + target_dur
 
                         # Check 2: Active strobe flash window expired -> cut to blackout
                         elif target_strobe and flash_end_time > 0 and now >= flash_end_time:
@@ -349,15 +366,15 @@ class HappyLightingManager:
 
                         # Check 4: Smooth rave mode or ambient color returned between beat flashes
                         elif not target_strobe:
-                            if target_color != last_sent_color and (now - last_write_time >= 0.020):
+                            if target_color != last_sent_color and (now - last_write_time >= 0.015):
                                 to_send = target_color
                                 flash_end_time = 0.0
 
                         if to_send is not None:
-                            # BLE HCI pacing: prevent packet collisions / buffer overflow
+                            # BLE HCI pacing matched to 7.5ms minimum BLE connection interval
                             elapsed = now - last_write_time
-                            if elapsed < 0.010:
-                                await asyncio.sleep(0.010 - elapsed)
+                            if elapsed < 0.0075:
+                                await asyncio.sleep(0.0075 - elapsed)
 
                             pkt = make_pkt(to_send[0], to_send[1], to_send[2])
                             try:
@@ -368,7 +385,7 @@ class HappyLightingManager:
                                 _LOGGER.debug("BLE write transient error: %s", write_err)
                                 if not client.is_connected:
                                     break
-                                await asyncio.sleep(0.015)
+                                await asyncio.sleep(0.008)
 
             except Exception as conn_err:
                 _LOGGER.debug("BLE connection loop error: %s", conn_err)

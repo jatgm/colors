@@ -281,10 +281,13 @@ class LegionLightingEngine:
         """Color booster for smooth rave transitions."""
         r, g, b = rgb
         max_c = max(r, g, b)
-        if max_c <= 0:
+        if max_c <= 4:
             return (0, 0, 0)
-        norm = max_c / 255.0
-        target_max = 60 + int(norm * 195)
+        if max_c < 18:
+            target_max = int(max_c * (60.0 / 18.0))
+        else:
+            norm = max_c / 255.0
+            target_max = 60 + int(norm * 195)
         scale = target_max / max(1, max_c)
         return (min(255, int(r * scale)), min(255, int(g * scale)), min(255, int(b * scale)))
 
@@ -328,6 +331,8 @@ class LegionLightingEngine:
         now = time.perf_counter()
         m_mode = vis_state.get("mode", "") if vis_state else ""
         safe_mode = bool(vis_state and vis_state.get("safe_mode", False))
+        decay_val = float(vis_state.get("decay", 16.0)) if vis_state else 16.0
+        hold_kick = max(0.036, min(0.110, 0.038 + 0.67 / max(8.0, decay_val)))
 
         is_smooth_mode = (
             safe_mode
@@ -376,7 +381,20 @@ class LegionLightingEngine:
             and vis_state.get("burst_remaining", 0) > 0
             and not vis_state.get("burst_is_on", True)
         )
-        is_chopped_off = is_paused_or_silent or burst_chopped_off or (max(col_left) == 0 and max(col_right) == 0 and strobe_cut)
+        screen_finished = bool(
+            vis_state is not None
+            and max(col_left) == 0
+            and max(col_right) == 0
+            and vis_state.get("burst_remaining", 0) <= 0
+            and float(vis_state.get("kick_intensity", 0.0)) <= 0.015
+            and float(vis_state.get("snare_intensity", 0.0)) <= 0.015
+        )
+        is_chopped_off = (
+            is_paused_or_silent
+            or burst_chopped_off
+            or screen_finished
+            or (max(col_left) == 0 and max(col_right) == 0 and strobe_cut)
+        )
 
         if is_paused_or_silent or burst_chopped_off:
             self.flash_timer = 0.0
@@ -422,14 +440,14 @@ class LegionLightingEngine:
         if kick_hit and not is_chopped_off and (is_burst_pulse or (now - self.last_kick_time >= 0.060)):
             self.last_kick_time = now
             self.flash_color1, self.flash_color2 = _pick_pair(fallback=(0, 240, 255))
-            self.flash_duration = 0.090 if is_drop else 0.080
+            self.flash_duration = min(0.125, hold_kick * 1.12) if is_drop else hold_kick
             self.flash_timer = self.flash_duration
             self.last_state = "DROP BLAST" if is_drop else "KICK IMPACT"
             new_flash = True
         elif snare_hit and not is_chopped_off and (now - self.last_snare_time >= 0.070):
             self.last_snare_time = now
             self.flash_color1, self.flash_color2 = _pick_pair(fallback=(255, 80, 220))
-            self.flash_duration = 0.065
+            self.flash_duration = max(0.028, hold_kick * 0.78)
             self.flash_timer = self.flash_duration
             self.last_state = "SNARE ACCENT"
             new_flash = True
@@ -445,7 +463,7 @@ class LegionLightingEngine:
         )
         if not new_flash and not is_chopped_off and is_hihat and is_hihat_allowed and self.flash_timer <= 0.0:
             self.flash_color1, self.flash_color2 = _pick_pair(fallback=(220, 245, 255))
-            self.flash_duration = 0.045
+            self.flash_duration = max(0.022, hold_kick * 0.55)
             self.flash_timer = self.flash_duration
             self.last_state = "HIHAT PULSE"
             new_flash = True
@@ -1009,6 +1027,8 @@ class LenovoLegionManager:
                 "burst_is_on": getattr(visualizer, "burst_is_on", True),
                 "is_audio_silent": getattr(visualizer, "is_audio_silent", False),
                 "is_paused": getattr(visualizer, "is_paused", False),
+                "decay": float(getattr(visualizer, "decay_rate", 16.0)),
+                "strobe_alpha": float(getattr(visualizer, "last_eff_intensity_0", 0.0)),
             }
 
         is_silent_or_paused = bool(
@@ -1224,9 +1244,9 @@ class LenovoLegionManager:
         while self.running:
             flash_rem = getattr(self.engine, "flash_timer", 0.0)
             if flash_rem > 0.0:
-                wait_timeout = max(0.002, min(0.010, flash_rem))
+                wait_timeout = max(0.001, min(0.008, flash_rem))
             else:
-                wait_timeout = 0.030
+                wait_timeout = 0.025
 
             self._wake_event.wait(timeout=wait_timeout)
 

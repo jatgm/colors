@@ -25,6 +25,8 @@ except (ImportError, Exception):
     pass
 
 DEVICE_SPOTIFY = "[App: Spotify] Isolated Audio"
+# Low-latency 256-sample (~5.8ms) sliding hop feeding a 1024-sample FFT window
+AUDIO_HOP_SIZE = max(128, CHUNK_SIZE // 4)
 
 
 def find_spotify_audio_pid():
@@ -332,9 +334,51 @@ class AudioCaptureManager:
             self.latest_state["is_chorus"] = False
             self.latest_state["section_energy"] = 0.0
 
+    def _publish_detector_result(self, result, waveform):
+        """Latch beat onset flags and publish the latest analyzed audio telemetry."""
+        with self.lock:
+            if result["is_kick"]:
+                self.latest_state["is_kick"] = True
+            if result.get("is_808"):
+                self.latest_state["is_808"] = True
+            if result["is_snare"]:
+                self.latest_state["is_snare"] = True
+            if result["is_hihat"]:
+                self.latest_state["is_hihat"] = True
+            if result["is_drop"]:
+                self.latest_state["is_drop"] = True
+
+            self.latest_state["sub_bass_level"] = result.get("sub_bass_level", 0.0)
+            self.latest_state["bass_level"] = result["bass_level"]
+            self.latest_state["mid_level"] = result["mid_level"]
+            self.latest_state["high_level"] = result["high_level"]
+            self.latest_state["hihat_level"] = result["hihat_level"]
+            self.latest_state["total_level"] = result["total_level"]
+            self.latest_state["spectrum_bars"] = result["spectrum_bars"]
+            self.latest_state["bpm"] = result["bpm"]
+            self.latest_state["bpm_confidence"] = result["bpm_confidence"]
+            self.latest_state["raw_waveform"] = waveform
+            self.latest_state["raw_peak"] = result.get("raw_peak", 0.0)
+            self.latest_state["agc_gain"] = result.get("agc_gain", 1.0)
+            self.latest_state["preamp_gain"] = result.get("preamp_gain", 1.8)
+            self.latest_state["chroma"] = result.get("chroma", np.zeros(12, dtype=np.float32))
+            self.latest_state["pitch_idx"] = result.get("pitch_idx", 0)
+            self.latest_state["secondary_pitch_idx"] = result.get("secondary_pitch_idx", 7)
+            self.latest_state["pitch_name"] = result.get("pitch_name", "C")
+            self.latest_state["pitch_confidence"] = result.get("pitch_confidence", 0.0)
+            self.latest_state["is_chorus"] = result.get("is_chorus", False)
+            self.latest_state["is_buildup"] = result.get("is_buildup", False)
+            self.latest_state["is_verse"] = result.get("is_verse", True)
+            self.latest_state["section_name"] = result.get("section_name", "VERSE")
+            self.latest_state["section_energy"] = result.get("section_energy", 1.0)
+
     def _capture_spotify_worker(self):
         """Capture isolated Spotify process audio via WASAPI process loopback."""
-        audio_buffer = collections.deque(maxlen=SAMPLE_RATE * 2)
+        hop = AUDIO_HOP_SIZE
+        audio_buffer = collections.deque(maxlen=CHUNK_SIZE * 2)
+        rolling_window = np.zeros(CHUNK_SIZE, dtype=np.float32)
+        data_event = threading.Event()
+        buf_lock = threading.Lock()
         last_data_time = [time.time()]
 
         def _on_audio(data, *args):
@@ -346,8 +390,12 @@ class AudioCaptureManager:
                     return
                 stereo = samples.reshape(-1, 2)
                 mono = np.mean(stereo, axis=1)
-                audio_buffer.extend(mono)
+                with buf_lock:
+                    audio_buffer.extend(mono)
+                    ready = (len(audio_buffer) >= hop)
                 last_data_time[0] = time.time()
+                if ready:
+                    data_event.set()
             except Exception:
                 pass
 
@@ -368,59 +416,34 @@ class AudioCaptureManager:
                     # If Spotify paused or stopped emitting data for > 0.35s, blackout
                     if now - last_data_time[0] > 0.35:
                         self._reset_to_silence()
-                        audio_buffer.clear()
+                        with buf_lock:
+                            audio_buffer.clear()
+                        rolling_window.fill(0.0)
                         time.sleep(0.05)
                         # Check if process died
                         if not psutil.pid_exists(pid):
                             break
                         continue
 
-                    # Process accumulated audio in CHUNK_SIZE pieces
-                    processed_any = False
-                    while len(audio_buffer) >= CHUNK_SIZE:
-                        processed_any = True
-                        chunk = np.array([audio_buffer.popleft() for _ in range(CHUNK_SIZE)], dtype=np.float32)
-                        result = self.detector.process_audio(chunk)
-                        result["raw_waveform"] = chunk
+                    # Wake immediately on incoming audio packets rather than polling sleep
+                    data_event.wait(timeout=0.004)
+                    data_event.clear()
 
-                        with self.lock:
-                            if result["is_kick"]:
-                                self.latest_state["is_kick"] = True
-                            if result.get("is_808"):
-                                self.latest_state["is_808"] = True
-                            if result["is_snare"]:
-                                self.latest_state["is_snare"] = True
-                            if result["is_hihat"]:
-                                self.latest_state["is_hihat"] = True
-                            if result["is_drop"]:
-                                self.latest_state["is_drop"] = True
+                    # Evaluate every AUDIO_HOP_SIZE (256 frames / ~5.8ms) on a 1024-sample FFT window
+                    while True:
+                        with buf_lock:
+                            avail = len(audio_buffer)
+                            if avail < hop:
+                                break
+                            # Drop oldest stale backlog so live latency stays under 1 chunk
+                            while len(audio_buffer) > CHUNK_SIZE + hop:
+                                audio_buffer.popleft()
+                            step = np.array([audio_buffer.popleft() for _ in range(hop)], dtype=np.float32)
 
-                            self.latest_state["sub_bass_level"] = result.get("sub_bass_level", 0.0)
-                            self.latest_state["bass_level"] = result["bass_level"]
-                            self.latest_state["mid_level"] = result["mid_level"]
-                            self.latest_state["high_level"] = result["high_level"]
-                            self.latest_state["hihat_level"] = result["hihat_level"]
-                            self.latest_state["total_level"] = result["total_level"]
-                            self.latest_state["spectrum_bars"] = result["spectrum_bars"]
-                            self.latest_state["bpm"] = result["bpm"]
-                            self.latest_state["bpm_confidence"] = result["bpm_confidence"]
-                            self.latest_state["raw_waveform"] = chunk
-                            self.latest_state["raw_peak"] = result.get("raw_peak", 0.0)
-                            self.latest_state["agc_gain"] = result.get("agc_gain", 1.0)
-                            self.latest_state["preamp_gain"] = result.get("preamp_gain", 1.8)
-                            self.latest_state["chroma"] = result.get("chroma", np.zeros(12, dtype=np.float32))
-                            self.latest_state["pitch_idx"] = result.get("pitch_idx", 0)
-                            self.latest_state["secondary_pitch_idx"] = result.get("secondary_pitch_idx", 7)
-                            self.latest_state["pitch_name"] = result.get("pitch_name", "C")
-                            self.latest_state["pitch_confidence"] = result.get("pitch_confidence", 0.0)
-                            self.latest_state["is_chorus"] = result.get("is_chorus", False)
-                            self.latest_state["is_buildup"] = result.get("is_buildup", False)
-                            self.latest_state["is_verse"] = result.get("is_verse", True)
-                            self.latest_state["section_name"] = result.get("section_name", "VERSE")
-                            self.latest_state["section_energy"] = result.get("section_energy", 1.0)
-
-                    if not processed_any:
-                        time.sleep(0.005)
+                        rolling_window[:-hop] = rolling_window[hop:]
+                        rolling_window[-hop:] = step
+                        result = self.detector.process_audio(rolling_window)
+                        self._publish_detector_result(result, rolling_window.copy())
 
                 try:
                     cap.stop()
@@ -513,23 +536,23 @@ class AudioCaptureManager:
                 continue
 
             try:
+                hop = AUDIO_HOP_SIZE
+                rolling_window = np.zeros(CHUNK_SIZE, dtype=np.float32)
                 # On macOS CoreAudio, specifying blocksize > 512 raises TypeError because CoreAudio
-                # hardware buffer size is strictly capped. Leaving blocksize default allows soundcard
-                # to initialize the AudioUnit with native hardware buffer size while record(numframes=CHUNK_SIZE)
-                # smoothly accumulates the requested frames across all platforms.
+                # hardware buffer size is strictly capped. Using hop=256 frames (~5.8ms) slashes capture latency.
                 try:
                     if sys.platform == "darwin":
                         rec_ctx = device.recorder(samplerate=SAMPLE_RATE)
                     else:
-                        rec_ctx = device.recorder(samplerate=SAMPLE_RATE, blocksize=CHUNK_SIZE)
+                        rec_ctx = device.recorder(samplerate=SAMPLE_RATE, blocksize=hop)
                 except TypeError:
                     rec_ctx = device.recorder(samplerate=SAMPLE_RATE)
 
                 with rec_ctx as recorder:
                     while self.running and not self.demo_mode:
-                        data = recorder.record(numframes=CHUNK_SIZE)
+                        data = recorder.record(numframes=hop)
                         if data is None or len(data) == 0:
-                            time.sleep(0.01)
+                            time.sleep(0.001)
                             continue
 
                         if data.ndim > 1:
@@ -537,44 +560,15 @@ class AudioCaptureManager:
                         else:
                             mono = data.astype(np.float32)
 
-                        result = self.detector.process_audio(mono)
-                        result["raw_waveform"] = mono
+                        n = len(mono)
+                        if n >= CHUNK_SIZE:
+                            rolling_window[:] = mono[-CHUNK_SIZE:]
+                        else:
+                            rolling_window[:-n] = rolling_window[n:]
+                            rolling_window[-n:] = mono
 
-                        with self.lock:
-                            if result["is_kick"]:
-                                self.latest_state["is_kick"] = True
-                            if result.get("is_808"):
-                                self.latest_state["is_808"] = True
-                            if result["is_snare"]:
-                                self.latest_state["is_snare"] = True
-                            if result["is_hihat"]:
-                                self.latest_state["is_hihat"] = True
-                            if result["is_drop"]:
-                                self.latest_state["is_drop"] = True
-
-                            self.latest_state["sub_bass_level"] = result.get("sub_bass_level", 0.0)
-                            self.latest_state["bass_level"] = result["bass_level"]
-                            self.latest_state["mid_level"] = result["mid_level"]
-                            self.latest_state["high_level"] = result["high_level"]
-                            self.latest_state["hihat_level"] = result["hihat_level"]
-                            self.latest_state["total_level"] = result["total_level"]
-                            self.latest_state["spectrum_bars"] = result["spectrum_bars"]
-                            self.latest_state["bpm"] = result["bpm"]
-                            self.latest_state["bpm_confidence"] = result["bpm_confidence"]
-                            self.latest_state["raw_waveform"] = mono
-                            self.latest_state["raw_peak"] = result.get("raw_peak", 0.0)
-                            self.latest_state["agc_gain"] = result.get("agc_gain", 1.0)
-                            self.latest_state["preamp_gain"] = result.get("preamp_gain", 1.8)
-                            self.latest_state["chroma"] = result.get("chroma", np.zeros(12, dtype=np.float32))
-                            self.latest_state["pitch_idx"] = result.get("pitch_idx", 0)
-                            self.latest_state["secondary_pitch_idx"] = result.get("secondary_pitch_idx", 7)
-                            self.latest_state["pitch_name"] = result.get("pitch_name", "C")
-                            self.latest_state["pitch_confidence"] = result.get("pitch_confidence", 0.0)
-                            self.latest_state["is_chorus"] = result.get("is_chorus", False)
-                            self.latest_state["is_buildup"] = result.get("is_buildup", False)
-                            self.latest_state["is_verse"] = result.get("is_verse", True)
-                            self.latest_state["section_name"] = result.get("section_name", "VERSE")
-                            self.latest_state["section_energy"] = result.get("section_energy", 1.0)
+                        result = self.detector.process_audio(rolling_window)
+                        self._publish_detector_result(result, rolling_window.copy())
 
             except Exception:
                 time.sleep(0.2)

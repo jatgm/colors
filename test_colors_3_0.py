@@ -1,0 +1,225 @@
+"""
+Unit tests for Engine 3 (colors3.0): Beat-Lock precision, async track BPM API lookup,
+less random flashing, crisp drum hit contrast, and unmistakable structural drops.
+STRICT REQUIREMENT: Zero emojis.
+"""
+
+import io
+import json
+import time
+import unittest
+from unittest.mock import patch
+import numpy as np
+import pygame
+
+from config import (
+    MODE_COLORS_3_0,
+    MODE_COLORS_2_0,
+    MODE_COLORS_1_0,
+    STROBE_MODES,
+    SAMPLE_RATE,
+    CHUNK_SIZE,
+)
+from beat_detector import BeatDetector
+from visualizer import VisualizerEngine
+from hud import HUD
+from media_sync import fetch_track_bpm_metadata
+
+
+class _FakeHttpResponse:
+    def __init__(self, payload: dict):
+        self._data = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class TestEngine3Colors30(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pygame.init()
+
+    def test_config_contains_colors_3_0(self):
+        self.assertEqual(MODE_COLORS_3_0, "colors3.0")
+        self.assertIn(MODE_COLORS_3_0, STROBE_MODES)
+
+    def test_visualizer_and_app_colors_3_0_lifecycle(self):
+        from main import BeatStrobeApp
+
+        # BeatStrobeApp defaults to Engine 3 (colors3.0) + Album Cover Art visual mode
+        app = BeatStrobeApp()
+        try:
+            self.assertEqual(app.visualizer.get_active_engine_name(), MODE_COLORS_3_0)
+            self.assertTrue(app.visualizer.is_colors_3_0_active())
+            self.assertEqual(app.audio_mgr.detector.engine_mode, MODE_COLORS_3_0)
+        finally:
+            app.media_mgr.stop()
+            app.lenovo_mgr.stop()
+            app.happylighting_mgr.stop()
+            app.razer_mgr.stop()
+            app.audio_mgr.stop()
+            app.sync_mgr.stop()
+
+        vis = VisualizerEngine(1280, 720)
+        vis.set_solid_color("cyan", activate=True)
+        vis.set_engine(MODE_COLORS_3_0)
+        self.assertEqual(vis.get_active_engine_name(), MODE_COLORS_3_0)
+        self.assertTrue(vis.is_colors_3_0_active())
+        self.assertTrue(vis.is_smart_mode_active())
+        self.assertTrue(vis.solid_color_active)
+
+        vis.toggle_engine()
+        self.assertTrue(vis.is_colors_1_0_active())
+        self.assertTrue(vis.solid_color_active)
+
+        vis.toggle_engine()
+        self.assertTrue(vis.is_colors_3_0_active())
+        self.assertTrue(vis.solid_color_active)
+
+        vis.set_engine(MODE_COLORS_2_0)
+        self.assertTrue(vis.is_colors_2_0_active())
+        self.assertTrue(vis.solid_color_active)
+
+        vis.set_engine(MODE_COLORS_3_0)
+        self.assertTrue(vis.is_colors_3_0_active())
+        self.assertTrue(vis.solid_color_active)
+
+    def test_colors_3_0_clean_kicks_vs_massive_drop_and_dark_contrast(self):
+        vis = VisualizerEngine(1280, 720)
+        vis.set_engine(MODE_COLORS_3_0)
+
+        # Normal kick in colors3.0: zero multi-burst flutter, crisp single hit
+        vis.trigger_kick(1.0)
+        self.assertEqual(vis.burst_remaining, 0)
+        self.assertGreaterEqual(vis.kick_intensity, 0.75)
+        kick_hold = vis.kick_hold_timer
+
+        # Drop in colors3.0: unmistakable 3-pulse burst, extended hold, blinding blast
+        vis.trigger_drop(1.0)
+        self.assertEqual(vis.burst_remaining, 3)
+        self.assertEqual(vis.drop_intensity, 1.0)
+        self.assertGreater(vis.kick_hold_timer, kick_hold)
+
+        # Between hits: dark contrast headroom so actual drum hits pop
+        vis.kick_intensity = 0.0
+        vis.snare_intensity = 0.0
+        vis.drop_intensity = 0.0
+        vis.burst_remaining = 0
+        audio_bed = {"total_level": 0.4, "bass_level": 0.3, "mid_level": 0.3, "is_chorus": False}
+        _, eff_idle = vis._calc_color_and_intensity(vis.current_color, 0.0, audio_bed)
+        self.assertLess(eff_idle, 0.05)
+
+        # Hi-hat audio does not trigger flashes in colors3.0
+        vis.peripheral_flash_until = 0.0
+        vis.update(0.016, {"total_level": 0.4, "bass_level": 0.2, "is_hihat": True})
+        self.assertEqual(vis.peripheral_flash_until, 0.0)
+
+    def test_beat_detector_colors_3_0_suppresses_noise_and_single_edge_drops(self):
+        bd = BeatDetector(sample_rate=SAMPLE_RATE, chunk_size=CHUNK_SIZE)
+        bd.set_engine_mode("colors3.0")
+        t = np.linspace(0, CHUNK_SIZE / SAMPLE_RATE, CHUNK_SIZE, endpoint=False)
+
+        # 1. Steady undulating continuous sub/bass sustain -> should NOT spam random kicks
+        steady = (np.sin(2 * np.pi * 80.0 * t) * 0.25 + np.sin(2 * np.pi * 220.0 * t) * 0.20).astype(np.float32)
+        kick_count = 0
+        for _ in range(25):
+            res = bd.process_audio(steady)
+            if res["is_kick"]:
+                kick_count += 1
+        self.assertLessEqual(kick_count, 2)
+
+        # 2. Structural sudden drop surge -> fires is_drop at most ONCE (3.5s refractory lock)
+        drop_wave = (np.sin(2 * np.pi * 55.0 * t) * 0.95 + np.sin(2 * np.pi * 120.0 * t) * 0.50).astype(np.float32)
+        drops_seen = 0
+        for _ in range(10):
+            res = bd.process_audio(drop_wave)
+            if res["is_drop"]:
+                drops_seen += 1
+        self.assertLessEqual(drops_seen, 1)
+
+    def test_api_bpm_lock_and_autocorr_fallback(self):
+        bd = BeatDetector(sample_rate=SAMPLE_RATE, chunk_size=CHUNK_SIZE)
+        bd.set_engine_mode("colors3.0")
+
+        bd.set_track_metadata(128.5, "AcousticBrainz", "F")
+        self.assertAlmostEqual(bd.api_bpm, 128.5, places=1)
+        self.assertEqual(bd.bpm_source, "API:AcousticBrainz")
+        t = np.linspace(0, CHUNK_SIZE / SAMPLE_RATE, CHUNK_SIZE, endpoint=False)
+        res = bd.process_audio((np.sin(2 * np.pi * 60.0 * t) * 0.4).astype(np.float32))
+        self.assertAlmostEqual(res["bpm"], 128.5, places=1)
+        self.assertEqual(res["bpm_source"], "API:AcousticBrainz")
+
+        # Clear API BPM -> autocorrelation estimates 120 BPM from 0.5s spaced peaks
+        bd.set_track_metadata(0.0, "", "")
+        bd.estimated_bpm = 0.0
+        bd.bpm_confidence = 0.0
+        bd.onset_history.clear()
+        base_t = 100.0
+        for step in range(90):
+            ts = base_t + step * 0.04
+            val = 1.0 if (step % 12 == 0) else 0.05  # peak every ~0.48s (~125 BPM)
+            bd.onset_history.append((ts, val))
+        bd._update_autocorr_bpm()
+        self.assertTrue(115.0 <= bd.estimated_bpm <= 135.0)
+
+    def test_fetch_track_bpm_metadata_musicbrainz_and_deezer(self):
+        def fake_urlopen_ab(req, timeout=3.5):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "musicbrainz.org" in url:
+                return _FakeHttpResponse({"recordings": [{"id": "mbid-123"}]})
+            if "acousticbrainz.org" in url:
+                return _FakeHttpResponse({"rhythm": {"bpm": 126.7}, "tonal": {"key_key": "G"}})
+            raise RuntimeError("unexpected url")
+
+        with patch("media_sync.urllib.request.urlopen", side_effect=fake_urlopen_ab):
+            bpm, src, key = fetch_track_bpm_metadata("One More Time", "Daft Punk")
+        self.assertAlmostEqual(bpm, 126.7, places=1)
+        self.assertEqual(src, "AcousticBrainz")
+        self.assertEqual(key, "G")
+
+        def fake_urlopen_dz(req, timeout=3.5):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "musicbrainz.org" in url:
+                return _FakeHttpResponse({"recordings": []})
+            if "api.deezer.com/search" in url:
+                return _FakeHttpResponse({"data": [{"id": 999}]})
+            if "api.deezer.com/track/999" in url:
+                return _FakeHttpResponse({"bpm": 140})
+            raise RuntimeError("unexpected url")
+
+        with patch("media_sync.urllib.request.urlopen", side_effect=fake_urlopen_dz):
+            bpm2, src2, _ = fetch_track_bpm_metadata("Bangarang", "Skrillex")
+        self.assertAlmostEqual(bpm2, 140.0, places=1)
+        self.assertEqual(src2, "Deezer")
+
+    def test_hud_renders_colors_3_0_and_api_bpm(self):
+        hud = HUD(1280, 720)
+        vis = VisualizerEngine(1280, 720)
+        vis.set_engine(MODE_COLORS_3_0)
+        hud.show_console = True
+        screen = pygame.Surface((1280, 720))
+        audio_state = {
+            "bpm": 128.0,
+            "api_bpm": 128.0,
+            "bpm_source": "API:Deezer",
+            "section_name": "CHORUS",
+            "bass_level": 0.6,
+            "mid_level": 0.4,
+            "high_level": 0.3,
+            "total_level": 0.5,
+            "spectrum_bars": np.zeros(24, dtype=np.float32),
+        }
+        with patch.object(hud, "_render_button", wraps=hud._render_button) as spy_btn:
+            hud.render(screen, None, vis, None, None, audio_state, False)
+            calls = [c[0][2] for c in spy_btn.call_args_list if c[0][1] == hud.btn_engine]
+            self.assertEqual(calls, ["ENG: colors3.0"])
+
+
+if __name__ == "__main__":
+    unittest.main()

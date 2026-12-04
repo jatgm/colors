@@ -14,6 +14,7 @@ from config import (
     PALETTES,
     PALETTE_NAMES,
     PALETTE_ALBUM_ART,
+    MODE_COLORS_3_0,
     MODE_COLORS_2_0,
     MODE_COLORS_1_0,
     MODE_STROBE_2_0,
@@ -67,9 +68,11 @@ class VisualizerEngine:
         self.current_color = self.palette_colors[0]
         self.secondary_color = self.palette_colors[1 % len(self.palette_colors)]
 
-        # Mode state (Default to Psycho Overdrive for maximum craze!)
+        # Mode state (Default STROBE_MODES[0] = colors2.0; BeatStrobeApp enables colors3.0 on launch)
         self.mode_index = 0
         self.mode = STROBE_MODES[self.mode_index]
+        self.engine_name = MODE_COLORS_2_0
+        self._preferred_smart_engine = MODE_COLORS_2_0
 
         # Solid Color Lighting State (Static continuous room & screen illumination)
         self.solid_color_active = False
@@ -179,8 +182,15 @@ class VisualizerEngine:
             if self.mode in (MODE_CLASSIC_RAPID, MODE_PSYCHO_OVERDRIVE):
                 self.overdrive_mode = True
                 self.decay_rate = max(24.0, self.decay_rate)
+                self.engine_name = MODE_COLORS_1_0
             elif self.mode in (MODE_STROBE_2_0, MODE_COLORS_2_0):
                 self.overdrive_mode = False
+                self.engine_name = MODE_COLORS_2_0
+                self._preferred_smart_engine = MODE_COLORS_2_0
+            elif self.mode == MODE_COLORS_3_0:
+                self.overdrive_mode = False
+                self.engine_name = MODE_COLORS_3_0
+                self._preferred_smart_engine = MODE_COLORS_3_0
             elif self.mode == MODE_ALBUM_ART:
                 self.set_palette(PALETTE_ALBUM_ART)
             elif self.mode == MODE_RED_ONLY:
@@ -193,28 +203,42 @@ class VisualizerEngine:
         return self.mode == MODE_CLASSIC_RAPID
 
     def is_smart_mode_active(self):
-        """Return True if Smart Rhythm detection (colors2.0) is active."""
+        """Return True if Smart Rhythm / Beat-Lock detection (colors2.0 or colors3.0) is active."""
         return (self.mode not in (MODE_CLASSIC_RAPID, MODE_PSYCHO_OVERDRIVE)) and not self.overdrive_mode
+
+    def is_colors_3_0_active(self):
+        """Return True if colors3.0 Beat-Lock & Drop Impact engine is active."""
+        return self.get_active_engine_name() == MODE_COLORS_3_0
 
     def is_colors_2_0_active(self):
         """Return True if colors2.0 engine is active."""
-        return self.is_smart_mode_active()
+        return self.get_active_engine_name() == MODE_COLORS_2_0
 
     def is_colors_1_0_active(self):
         """Return True if colors1.0 engine is active."""
         return self.is_classic_rapid_active()
 
     def get_active_engine_name(self):
-        """Return prominent engine identifier: 'colors2.0' or 'colors1.0'."""
-        return "colors2.0" if self.is_smart_mode_active() else "colors1.0"
+        """Return active engine identifier: 'colors3.0', 'colors2.0', or 'colors1.0'."""
+        if not self.is_smart_mode_active():
+            return MODE_COLORS_1_0
+        eng = getattr(self, "engine_name", MODE_COLORS_3_0)
+        return eng if eng in (MODE_COLORS_3_0, MODE_COLORS_2_0) else MODE_COLORS_3_0
 
     def set_engine(self, engine_name):
-        """Explicitly switch detection engine between colors2.0 and colors1.0 without affecting light mode."""
+        """Explicitly switch detection engine between colors3.0, colors2.0, and colors1.0 without affecting light mode."""
         was_solid = self.solid_color_active
         if engine_name in ("colors1.0", MODE_COLORS_1_0, "classic", "1.0"):
+            self.engine_name = MODE_COLORS_1_0
             self.set_mode(MODE_COLORS_1_0, keep_solid=True)
-        else:
+        elif engine_name in ("colors2.0", MODE_COLORS_2_0, "2.0"):
+            self.engine_name = MODE_COLORS_2_0
+            self._preferred_smart_engine = MODE_COLORS_2_0
             self.set_mode(MODE_COLORS_2_0, keep_solid=True)
+        else:
+            self.engine_name = MODE_COLORS_3_0
+            self._preferred_smart_engine = MODE_COLORS_3_0
+            self.set_mode(MODE_COLORS_3_0, keep_solid=True)
         self.solid_color_active = was_solid
         return self.get_active_engine_name()
 
@@ -338,13 +362,17 @@ class VisualizerEngine:
             return True
 
     def toggle_engine(self):
-        """Toggle active detection engine between colors2.0 (Smart PLL) and colors1.0 (Classic Raw) without affecting light mode."""
+        """Toggle between active smart engine (colors3.0 or colors2.0) and colors1.0 without affecting light mode."""
         was_solid = self.solid_color_active
         if self.is_classic_rapid_active():
-            self.set_mode(MODE_COLORS_2_0, keep_solid=True)
+            target_smart = getattr(self, "_preferred_smart_engine", MODE_COLORS_2_0)
+            self.set_engine(target_smart)
             res = True
         else:
-            self.set_mode(MODE_COLORS_1_0, keep_solid=True)
+            self._preferred_smart_engine = self.get_active_engine_name()
+            if self._preferred_smart_engine not in (MODE_COLORS_3_0, MODE_COLORS_2_0):
+                self._preferred_smart_engine = MODE_COLORS_2_0
+            self.set_engine(MODE_COLORS_1_0)
             res = False
         self.solid_color_active = was_solid
         return res
@@ -702,26 +730,35 @@ class VisualizerEngine:
         # Blackout between beats in extreme strobe modes (Overdrive, Hard Strobe, etc.)
         return (0, 0, 0), (0, 0, 0), True
 
-    def trigger_kick(self):
-        """Trigger kick strobe flash & advance palette color with multi-pulse train."""
+    def trigger_kick(self, strength=1.0):
+        """Trigger kick strobe flash & advance palette color cleanly without random flutter in colors3.0."""
         self.music_energy = max(self.music_energy, 0.5)
         self.is_audio_silent = False
-        self.kick_intensity = 1.0
-        self.kick_hold_timer = 0.038  # Guarantee full 100% peak brilliance for at least 38ms
+        is_c3 = self.is_colors_3_0_active() and not self.overdrive_mode
+        self.kick_intensity = max(0.75, min(1.0, float(strength))) if is_c3 else 1.0
+        self.kick_hold_timer = 0.044 if is_c3 else 0.038
         self.shockwave_radius = 0.0
         self.shockwave_active = True
 
-        # In Overdrive, Classic Rapid, Strobe Blitz, or Album Art modes, launch machine-gun multi-flash burst
-        if self.overdrive_mode or self.mode in (MODE_CLASSIC_RAPID, MODE_PSYCHO_OVERDRIVE, MODE_STROBE_BLITZ, MODE_ALBUM_ART):
+        # In colors3.0 (non-overdrive): zero burst flicker on regular kicks so hits & drops stand apart clearly
+        if is_c3:
+            self.burst_remaining = 0
+            self.burst_is_on = True
+        elif self.overdrive_mode or self.mode in (MODE_CLASSIC_RAPID, MODE_PSYCHO_OVERDRIVE, MODE_STROBE_BLITZ, MODE_ALBUM_ART):
             self.burst_remaining = 3  # Fire 3 rapid strobe micro-flashes per kick
             self.burst_timer = 0.0
             self.burst_is_on = True
 
         # Screen impact shake on heavy kicks
-        if self.overdrive_mode or self.mode in (MODE_CLASSIC_RAPID, MODE_STROBE_2_0, MODE_BASS_ONLY):
-            self.shake_decay = 0.16 if (self.mode == MODE_STROBE_2_0 and getattr(self, "is_chorus_active", False)) else 0.12
-            self.shake_x = random.randint(-10, 10) if (self.mode == MODE_STROBE_2_0 and getattr(self, "is_chorus_active", False)) else random.randint(-8, 8)
-            self.shake_y = random.randint(-8, 8) if (self.mode == MODE_STROBE_2_0 and getattr(self, "is_chorus_active", False)) else random.randint(-6, 6)
+        if is_c3 or self.overdrive_mode or self.mode in (MODE_CLASSIC_RAPID, MODE_STROBE_2_0, MODE_BASS_ONLY):
+            if is_c3:
+                self.shake_decay = 0.09
+                self.shake_x = random.randint(-6, 6)
+                self.shake_y = random.randint(-5, 5)
+            else:
+                self.shake_decay = 0.16 if (self.mode == MODE_STROBE_2_0 and getattr(self, "is_chorus_active", False)) else 0.12
+                self.shake_x = random.randint(-10, 10) if (self.mode == MODE_STROBE_2_0 and getattr(self, "is_chorus_active", False)) else random.randint(-8, 8)
+                self.shake_y = random.randint(-8, 8) if (self.mode == MODE_STROBE_2_0 and getattr(self, "is_chorus_active", False)) else random.randint(-6, 6)
 
         # Ping-pong alternate between left & right monitors
         self.alternating_side = 1 - self.alternating_side
@@ -731,7 +768,7 @@ class VisualizerEngine:
             self.kick_intensity_right = 1.0
 
         # Advance colors with high contrast and melody pitch alignment
-        if self.mode == MODE_STROBE_2_0:
+        if self.mode in (MODE_STROBE_2_0, MODE_COLORS_3_0):
             # Mode 2.0: Synchronize color selection with melody pitch and harmonic downbeat progression
             pal_len = len(self.palette_colors)
             pitch_idx = getattr(self, "current_pitch_idx", 0)
@@ -740,10 +777,15 @@ class VisualizerEngine:
             base_idx = (self.color_step + pitch_offset) % pal_len
             self.current_color = self.palette_colors[base_idx]
 
-            # In chorus: high-contrast complementary interval, explosive burst, and shockwave
-            # In buildup: accelerating tension burst with harmonic progression
-            # In verse: clean, punchy single/dual pulse
-            if getattr(self, "is_chorus_active", False):
+            # In chorus: high-contrast complementary interval
+            if self.mode == MODE_COLORS_3_0 and not self.overdrive_mode:
+                if getattr(self, "is_chorus_active", False):
+                    sec_step = max(1, pal_len // 2)
+                elif getattr(self, "is_buildup_active", False):
+                    sec_step = max(1, pal_len // 3)
+                else:
+                    sec_step = 1
+            elif getattr(self, "is_chorus_active", False):
                 sec_step = max(1, pal_len // 2)
                 self.burst_remaining = max(self.burst_remaining, 6)
                 self.shake_decay = 0.18
@@ -807,17 +849,18 @@ class VisualizerEngine:
                 else self.current_color
             )
 
-    def trigger_snare(self):
+    def trigger_snare(self, strength=1.0):
         """Trigger snare/clap accent flash."""
         self.music_energy = max(self.music_energy, 0.5)
         self.is_audio_silent = False
-        self.snare_intensity = 1.0
+        is_c3 = self.is_colors_3_0_active() and not self.overdrive_mode
+        self.snare_intensity = max(0.75, min(1.0, float(strength))) if is_c3 else 1.0
         self.snare_hold_timer = 0.030
-        if self.overdrive_mode:
+        if self.overdrive_mode and not is_c3:
             self.burst_remaining = max(self.burst_remaining, 2)
         # Arm peripheral and PC flash scaled to screen decay if not in an active longer flash
         now = time.perf_counter()
-        snare_dur = self._get_peripheral_hold_duration(0.75)
+        snare_dur = self._get_peripheral_hold_duration(0.62 if is_c3 else 0.75)
         if now + snare_dur > self.peripheral_flash_until:
             self.peripheral_flash_id += 1
             self.peripheral_flash_until = now + snare_dur
@@ -860,21 +903,28 @@ class VisualizerEngine:
             self.peripheral_flash_color_left = hi_col
             self.peripheral_flash_color_right = hi_col
 
-    def trigger_drop(self):
-        """Trigger massive bass drop surge."""
+    def trigger_drop(self, strength=1.0):
+        """Trigger massive bass drop surge with signature unmistakable detonation in colors3.0."""
         self.music_energy = max(self.music_energy, 0.5)
         self.is_audio_silent = False
+        is_c3 = self.is_colors_3_0_active() and not self.overdrive_mode
         self.drop_intensity = 1.0
         self.kick_intensity = 1.0
         self.snare_intensity = 1.0
-        self.kick_hold_timer = 0.060
-        self.burst_remaining = 5  # 5-pulse machine-gun blast
+        self.kick_hold_timer = 0.078 if is_c3 else 0.060
+        self.burst_remaining = 3 if is_c3 else 5  # Signature 3-pulse drop detonation in colors3.0
+        self.burst_timer = 0.0
+        self.burst_is_on = True
         self.shockwave_active = True
         self.shockwave_radius = 0.0
+        if is_c3:
+            self.shake_decay = 0.24
+            self.shake_x = random.randint(-14, 14)
+            self.shake_y = random.randint(-11, 11)
 
-        # Massive bass drop blast scaled to decay rate
+        # Massive bass drop blast scaled to decay rate (extra extended impact in colors3.0)
         self.peripheral_flash_id += 1
-        self.peripheral_flash_until = time.perf_counter() + self._get_peripheral_hold_duration(1.12)
+        self.peripheral_flash_until = time.perf_counter() + self._get_peripheral_hold_duration(1.45 if is_c3 else 1.12)
         drop_col = (255, 0, 0) if self.mode == MODE_RED_ONLY else (255, 255, 255)
         self.peripheral_flash_color_left = drop_col
         self.peripheral_flash_color_right = drop_col
@@ -917,12 +967,12 @@ class VisualizerEngine:
                 self.drop_intensity = 0.0
             else:
                 if audio_state.get("is_drop", False):
-                    self.trigger_drop()
+                    self.trigger_drop(audio_state.get("drop_strength", 1.0))
                 if audio_state.get("is_kick", False) or audio_state.get("is_808", False):
-                    self.trigger_kick()
+                    self.trigger_kick(audio_state.get("kick_strength", 1.0))
                 if audio_state.get("is_snare", False):
-                    self.trigger_snare()
-                if audio_state.get("is_hihat", False) and self.mode != MODE_STROBE_2_0:
+                    self.trigger_snare(audio_state.get("snare_strength", 1.0))
+                if audio_state.get("is_hihat", False) and (self.mode not in (MODE_STROBE_2_0, MODE_COLORS_3_0)) and not self.is_colors_3_0_active():
                     self.trigger_hihat()
 
         # Stroboscopic Multi-Pulse Burst Generator
@@ -1024,11 +1074,15 @@ class VisualizerEngine:
         if "section_name" in audio_state:
             self.current_section_name = str(audio_state.get("section_name", "VERSE"))
 
-        # Strobe pulse gating (chopping for stroboscopic effect)
+        # Strobe pulse gating (chopping for stroboscopic effect & clean drop bursts)
         chopped_intensity = intensity
-        if (self.overdrive_mode or self.mode in (MODE_CLASSIC_RAPID, MODE_STROBE_BLITZ, MODE_ALBUM_ART)) and not self.safe_mode:
-            if self.burst_remaining > 0 and not self.burst_is_on:
-                chopped_intensity = 0.0  # Instant blackout between burst micro-flashes!
+        burst_chopped_off = (self.burst_remaining > 0 and not self.burst_is_on)
+        if burst_chopped_off and (
+            self.overdrive_mode
+            or self.drop_intensity > 0.05
+            or self.mode in (MODE_CLASSIC_RAPID, MODE_STROBE_BLITZ, MODE_ALBUM_ART, MODE_COLORS_3_0)
+        ) and not self.safe_mode:
+            chopped_intensity = 0.0  # Instant blackout between burst/drop micro-flashes!
 
         if self.safe_mode or self.mode == MODE_SMOOTH_PULSE:
             eff_intensity = math.sin(min(1.0, 0.20 + ambient_floor * 0.40 + chopped_intensity * 0.80) * (math.pi / 2))
@@ -1045,11 +1099,22 @@ class VisualizerEngine:
             else:
                 eff_intensity = ambient_floor  # Pure black unless sustaining heavy sub-bass
         elif self.mode == MODE_ALBUM_ART:
-            # Album art sync: explosive saturated flashes of album colors with responsive ambient music floor
+            # Album art sync: explosive saturated flashes of album colors with restrained ambient bed in colors3.0
+            amb_scale = 0.22 if self.is_colors_3_0_active() else 0.35
             if chopped_intensity > 0.01:
                 eff_intensity = min(1.0, chopped_intensity * 1.30)
             else:
-                eff_intensity = ambient_floor * 0.35
+                eff_intensity = ambient_floor * amb_scale
+        elif self.mode == MODE_COLORS_3_0:
+            # colors3.0 Beat-Lock & Drop Impact: deep black pockets between true drum hits/drops for max punch
+            if burst_chopped_off and not self.safe_mode:
+                eff_intensity = 0.0
+            else:
+                drum_strike = max(chopped_intensity, self.snare_intensity * 0.90, self.drop_intensity)
+                if drum_strike > 0.02:
+                    eff_intensity = min(1.0, drum_strike * 1.35)
+                else:
+                    eff_intensity = ambient_floor * (0.06 if self.is_chorus_active else 0.03)
         elif self.mode == MODE_HARD_STROBE:
             # Classic concert strobe: deep contrast with pitch black between beats
             if chopped_intensity > 0.01:
@@ -1117,14 +1182,14 @@ class VisualizerEngine:
                 g = min(255, g + white_flare)
                 b = min(255, b + white_flare)
 
-        # Snare Accent Flash (suppressed in Bass Only mode)
-        if self.snare_intensity > 0.01 and self.mode != MODE_BASS_ONLY:
+        # Snare Accent Flash (suppressed in Bass Only mode or burst off-gap)
+        if self.snare_intensity > 0.01 and self.mode != MODE_BASS_ONLY and not (burst_chopped_off and chopped_intensity == 0.0):
             if self.mode == MODE_RED_ONLY:
                 # In Red Only mode: boost red channel only, zero bleed into green/blue
                 snare_add = int(140 * self.snare_intensity)
                 r = min(255, r + snare_add)
-            elif self.mode == MODE_STROBE_2_0:
-                # In Strobe 2.0: Snap snare hits to secondary contrast color instead of flat whitewashing
+            elif self.mode in (MODE_STROBE_2_0, MODE_COLORS_3_0):
+                # Snap snare hits to secondary contrast color instead of flat whitewashing
                 sec_c = getattr(self, "secondary_color", (0, 240, 255))
                 snare_ratio = min(1.0, self.snare_intensity * 0.85)
                 r = int(r * (1.0 - snare_ratio * 0.5) + sec_c[0] * snare_ratio)
@@ -1146,8 +1211,8 @@ class VisualizerEngine:
                 g = min(255, g + snare_add)
                 b = min(255, b + snare_add)
 
-        # Hi-Hat Sparkle Strobe (High-frequency sizzle) - disabled in Strobe 2.0 and Bass Only mode
-        if self.hihat_intensity > 0.01 and not self.safe_mode and self.mode not in (MODE_STROBE_2_0, MODE_BASS_ONLY):
+        # Hi-Hat Sparkle Strobe (High-frequency sizzle) - disabled in Strobe 2.0, colors3.0, and Bass Only mode
+        if self.hihat_intensity > 0.01 and not self.safe_mode and (self.mode not in (MODE_STROBE_2_0, MODE_COLORS_3_0, MODE_BASS_ONLY)) and not self.is_colors_3_0_active():
             if self.mode == MODE_RED_ONLY:
                 r = min(255, r + int(180 * self.hihat_intensity))
             else:
@@ -1156,8 +1221,8 @@ class VisualizerEngine:
                 g = min(255, g + hi_val)
                 b = min(255, b + hi_val)
 
-        # Heavy Drop / Blinding White Overdrive Blast
-        if self.drop_intensity > 0.05 and not self.safe_mode:
+        # Heavy Drop / Blinding White Overdrive Blast (chopped clean during burst off-phases)
+        if self.drop_intensity > 0.05 and not self.safe_mode and not (burst_chopped_off and chopped_intensity == 0.0):
             if self.mode == MODE_RED_ONLY:
                 r = min(255, r + int(255 * self.drop_intensity))
             else:

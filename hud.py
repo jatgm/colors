@@ -20,6 +20,7 @@ from config import (
     DEFAULT_PREAMP_GAIN,
     MIN_PREAMP_GAIN,
     MAX_PREAMP_GAIN,
+    MODE_COLORS_3_0,
     MODE_COLORS_2_0,
     MODE_COLORS_1_0,
     MODE_STROBE_2_0,
@@ -657,6 +658,8 @@ class HUD:
         # Dynamic Accent Color
         is_c1 = visualizer.is_colors_1_0_active() if hasattr(visualizer, "is_colors_1_0_active") else False
         is_c2 = visualizer.is_colors_2_0_active() if hasattr(visualizer, "is_colors_2_0_active") else True
+        eng_name = visualizer.get_active_engine_name() if hasattr(visualizer, "get_active_engine_name") else (MODE_COLORS_2_0 if is_c2 else MODE_COLORS_1_0)
+        is_c3 = (eng_name == MODE_COLORS_3_0)
 
         if getattr(visualizer, "solid_color_active", False):
             accent_col = (255, 205, 50)
@@ -668,6 +671,8 @@ class HUD:
             accent_col = (0, 240, 150)
         elif is_c1:
             accent_col = (255, 140, 20)
+        elif is_c3:
+            accent_col = (0, 255, 190)
         else:
             accent_col = (0, 240, 255)
 
@@ -691,9 +696,8 @@ class HUD:
         hud_surf.blit(t_surf, (panel.x + 14, panel.y + (header_h - t_surf.get_height()) // 2))
 
         # Obvious & Prominent Engine Selection Badge (Clickable, does not affect light mode)
-        eng_name = "colors2.0" if is_c2 else "colors1.0"
-        eng_fg = (0, 240, 255) if is_c2 else (255, 140, 20)
-        eng_bg = (10, 36, 52) if is_c2 else (48, 24, 12)
+        eng_fg = (0, 255, 190) if is_c3 else ((0, 240, 255) if is_c2 else (255, 140, 20))
+        eng_bg = (10, 44, 34) if is_c3 else ((10, 36, 52) if is_c2 else (48, 24, 12))
         eng_tw = self.font_tiny.size(eng_name)[0] + 14
         self.badge_engine = pygame.Rect(panel.x + 14 + t_surf.get_width() + 10, pill_y, eng_tw, pill_h)
         pygame.draw.rect(hud_surf, (*eng_bg, alpha_int), self.badge_engine, border_radius=3)
@@ -801,13 +805,14 @@ class HUD:
 
         # Measure Beat Reticle + BPM + KEY/SECTION block first so it never overflows right
         bpm = audio_state.get("bpm", 0.0)
+        is_api_bpm = (float(audio_state.get("api_bpm", 0.0) or 0.0) >= 45.0) or ("API" in str(audio_state.get("bpm_source", "")))
         bpm_str = f"{int(round(bpm))} BPM" if bpm > 30 else "-- BPM"
-        bpm_surf = self.font_title.render(bpm_str, True, (0, 240, 255))
+        bpm_surf = self.font_title.render(bpm_str, True, (0, 255, 190) if is_api_bpm else (0, 240, 255))
 
         pitch_name = audio_state.get("pitch_name", "C")
         sec_name = audio_state.get("section_name", "VERSE")
-        pitch_badge = f"KEY:{pitch_name}"
-        p_surf = self.font_tiny.render(pitch_badge, True, (255, 120, 220))
+        pitch_badge = f"KEY:{pitch_name}" + (" [API]" if is_api_bpm else "")
+        p_surf = self.font_tiny.render(pitch_badge, True, (0, 255, 190) if is_api_bpm else (255, 120, 220))
         if sec_name == "CHORUS":
             sec_surf = self.font_tiny.render("[CHORUS]", True, (255, 60, 180))
         elif sec_name == "BUILDUP":
@@ -1272,6 +1277,11 @@ class HUD:
             eng_pip_col = (255, 140, 20)
             eng_bg = (48, 24, 12)
             eng_border = (255, 140, 20)
+        elif visualizer and hasattr(visualizer, "is_colors_3_0_active") and visualizer.is_colors_3_0_active():
+            eng_label = "ENG: colors3.0"
+            eng_pip_col = (0, 255, 190)
+            eng_bg = (10, 44, 34)
+            eng_border = (0, 255, 190)
         else:
             eng_label = "ENG: colors2.0"
             eng_pip_col = (0, 240, 255)
@@ -1281,7 +1291,7 @@ class HUD:
         btn_eng = getattr(self, "btn_engine", getattr(self, "btn_mode_2_0", None))
         if btn_eng:
             if self.font_small.size(eng_label)[0] > (btn_eng.width - 21):
-                eng_label = "colors1.0" if (visualizer and visualizer.is_colors_1_0_active()) else "colors2.0"
+                eng_label = eng_name
             self._render_button(hud_surf, btn_eng, eng_label,
                                 eng_bg, eng_border, alpha_int, has_pip=True, pip_active=True, pip_col=eng_pip_col)
 
@@ -1370,9 +1380,9 @@ class HUD:
         self._render_button(hud_surf, self.btn_sync, sync_label, sync_bg, sync_border, alpha_int)
 
         # 7. Minimal Clean Footer Navigation Strip
-        hints = "ESC Exit/Close   ~ / Shift+C Console Log   2 colors2.0   3 colors1.0   X Overdrive   A Album   O Light Mode   P Palette   TAB Hide HUD"
-        if panel.width < 980:
-            hints = "ESC Exit   ~ Console   2 c2.0   3 c1.0   X Overdrive   A Album   O Light   P Palette   TAB Hide"
+        hints = "ESC Exit/Close   ~ / Shift+C Console   6 colors3.0   2 colors2.0   3 colors1.0   X Overdrive   A Album   O Light   P Palette   TAB Hide"
+        if panel.width < 1020:
+            hints = "ESC Exit  ~ Console  6 c3.0  2 c2.0  3 c1.0  X Ovr  A Art  O Light  TAB Hide"
         hint_surf = self.font_tiny.render(hints, True, (120, 138, 165))
         hud_surf.blit(hint_surf, (panel.x + (panel.width - hint_surf.get_width()) // 2, panel.bottom - 22))
 
@@ -2259,7 +2269,9 @@ class HUD:
         c_surf.fill((8, 12, 20, 246))
 
         is_c2 = visualizer.is_colors_2_0_active() if (visualizer and hasattr(visualizer, "is_colors_2_0_active")) else True
-        accent_col = (0, 240, 255) if is_c2 else (255, 140, 20)
+        eng_name = visualizer.get_active_engine_name() if (visualizer and hasattr(visualizer, "get_active_engine_name")) else (MODE_COLORS_2_0 if is_c2 else MODE_COLORS_1_0)
+        is_c3 = (eng_name == MODE_COLORS_3_0)
+        accent_col = (0, 255, 190) if is_c3 else ((0, 240, 255) if is_c2 else (255, 140, 20))
 
         # Border & Corner brackets
         pygame.draw.rect(c_surf, (*accent_col, 160), pygame.Rect(0, 0, c_w, c_h), width=1, border_radius=6)
@@ -2284,7 +2296,7 @@ class HUD:
         live_txt = self.font_tiny.render("LIVE", True, (0, 255, 120))
         c_surf.blit(live_txt, (live_dot.right + 5, (hdr_h - live_txt.get_height()) // 2))
 
-        eng_str = "[ colors2.0 PLL ]" if is_c2 else "[ colors1.0 RAW ]"
+        eng_str = "[ colors3.0 BEAT-LOCK ]" if is_c3 else ("[ colors2.0 PLL ]" if is_c2 else "[ colors1.0 RAW ]")
         eng_s = self.font_tiny.render(eng_str, True, accent_col)
         eng_x = live_dot.right + 5 + live_txt.get_width() + 10
         c_surf.blit(eng_s, (eng_x, (hdr_h - eng_s.get_height()) // 2))

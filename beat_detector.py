@@ -38,6 +38,10 @@ class BeatDetector:
             max(1, int(25.0 / self.freq_bin_width)),
             max(2, int(115.0 / self.freq_bin_width)),
         )
+        self.kick_punch_bins = (
+            max(1, int(35.0 / self.freq_bin_width)),
+            max(3, int(135.0 / self.freq_bin_width)),
+        )
         self.bass_bins = (
             max(1, int(BASS_FREQ_RANGE[0] / self.freq_bin_width)),
             max(4, int(BASS_FREQ_RANGE[1] / self.freq_bin_width)),
@@ -67,6 +71,8 @@ class BeatDetector:
         history_len = 35
         self.sub_flux_history = deque(maxlen=history_len)
         self.sub_energy_history = deque(maxlen=history_len)
+        self.kick_flux_history = deque(maxlen=history_len)
+        self.kick_energy_history = deque(maxlen=history_len)
         self.bass_flux_history = deque(maxlen=history_len)
         self.high_flux_history = deque(maxlen=history_len)
         self.hihat_flux_history = deque(maxlen=history_len)
@@ -75,6 +81,7 @@ class BeatDetector:
 
         # Previous frame energies for spectral flux
         self.prev_sub_bass_energy = 0.0
+        self.prev_kick_punch_energy = 0.0
         self.prev_bass_energy = 0.0
         self.prev_high_energy = 0.0
         self.prev_hihat_energy = 0.0
@@ -84,12 +91,19 @@ class BeatDetector:
         self.last_kick_time = 0.0
         self.last_snare_time = 0.0
         self.last_hihat_time = 0.0
+        self.last_drop_time = 0.0
 
-        # Overdrive / Crazy Mode toggle (Smart Rhythmic Mode default)
+        # Overdrive / Crazy Mode toggle & Active Engine Mode ("colors3.0", "colors2.0", "colors1.0")
         self.overdrive_mode = False
-
-        # Smart Rhythm Mode (PLL Grid & Transient Isolation) vs Classic Rapid Strobe (How it was before)
         self.smart_mode = True
+        self.engine_mode = "colors2.0"
+
+        # Online API Track BPM Oracle & Onset Autocorrelation Fallback
+        self.api_bpm = 0.0
+        self.api_bpm_source = ""
+        self.bpm_source = "AUDIO"
+        self.onset_history = deque(maxlen=220)
+        self._autocorr_frame_counter = 0
 
         # Phase-Locked Loop (PLL) & Intelligent Rhythm Grid
         self.last_grid_anchor = 0.0
@@ -216,9 +230,57 @@ class BeatDetector:
     def set_smart_mode(self, enabled):
         was_smart = self.smart_mode
         self.smart_mode = bool(enabled)
+        if not self.smart_mode:
+            self.engine_mode = "colors1.0"
+        elif self.engine_mode == "colors1.0":
+            self.engine_mode = "colors2.0"
         if self.smart_mode != was_smart:
-            eng_str = "colors2.0 (Smart PLL)" if self.smart_mode else "colors1.0 (Classic Raw)"
+            eng_str = f"{self.engine_mode} (Smart PLL)" if self.smart_mode else "colors1.0 (Classic Raw)"
             self._log_event(f"[ENGINE] Active detection engine switched to {eng_str}")
+
+    def set_engine_mode(self, engine_name):
+        """Explicitly select detection engine: 'colors3.0', 'colors2.0', or 'colors1.0'."""
+        norm = str(engine_name or "colors3.0").strip().lower()
+        if norm in ("colors1.0", "1.0", "classic"):
+            new_eng = "colors1.0"
+            self.smart_mode = False
+        elif norm in ("colors2.0", "2.0", "smart"):
+            new_eng = "colors2.0"
+            self.smart_mode = True
+        else:
+            new_eng = "colors3.0"
+            self.smart_mode = True
+
+        if new_eng != self.engine_mode:
+            self.engine_mode = new_eng
+            desc = {
+                "colors3.0": "colors3.0 (Beat-Lock & Drop Impact)",
+                "colors2.0": "colors2.0 (Smart PLL)",
+                "colors1.0": "colors1.0 (Classic Raw)",
+            }[new_eng]
+            self._log_event(f"[ENGINE] Active detection engine switched to {desc}")
+
+    def set_track_metadata(self, api_bpm=0.0, source="", track_key=""):
+        """Lock beat PLL onto authoritative track BPM fetched from MusicBrainz/AcousticBrainz/Deezer."""
+        try:
+            bpm_val = float(api_bpm or 0.0)
+        except Exception:
+            bpm_val = 0.0
+
+        if 45.0 <= bpm_val <= 220.0:
+            changed = (abs(bpm_val - self.api_bpm) > 0.25) or (source != self.api_bpm_source)
+            self.api_bpm = bpm_val
+            self.api_bpm_source = str(source or "API")
+            self.bpm_source = f"API:{self.api_bpm_source}"
+            self.estimated_bpm = bpm_val
+            self.bpm_confidence = 0.96
+            if changed:
+                self._prev_logged_bpm = bpm_val
+                self._log_event(f"[API BPM] Track tempo locked {bpm_val:.1f} BPM via {self.api_bpm_source}")
+        elif self.api_bpm != 0.0:
+            self.api_bpm = 0.0
+            self.api_bpm_source = ""
+            self.bpm_source = "AUDIO"
 
     def process_audio(self, audio_data):
         now = time.time()
@@ -255,22 +317,31 @@ class BeatDetector:
             self.total_level = max(0.0, self.total_level * 0.65)
             self.spectrum_bars *= 0.70
 
+            self.prev_sub_bass_energy = 0.0
+            self.prev_kick_punch_energy = 0.0
             self.prev_bass_energy = 0.0
             self.prev_high_energy = 0.0
             self.prev_hihat_energy = 0.0
             self.prev_total_energy = 0.0
+            self.sub_flux_history.append(0.0)
+            self.kick_flux_history.append(0.0)
+            self.kick_energy_history.append(0.0)
             self.bass_flux_history.append(0.0)
             self.high_flux_history.append(0.0)
             self.hihat_flux_history.append(0.0)
             self.total_energy_history.append(0.0)
             self.bass_energy_history.append(0.0)
 
+            eng_out = "colors1.0" if self.overdrive_mode else self.engine_mode
             return {
                 "is_kick": False,
                 "is_808": False,
                 "is_snare": False,
                 "is_hihat": False,
                 "is_drop": False,
+                "kick_strength": 0.0,
+                "snare_strength": 0.0,
+                "drop_strength": 0.0,
                 "beat_phase": 0.0,
                 "is_downbeat": False,
                 "is_backbeat": False,
@@ -280,8 +351,10 @@ class BeatDetector:
                 "hihat_level": min(1.0, float(self.hihat_level)),
                 "total_level": min(1.0, float(self.total_level)),
                 "spectrum_bars": self.spectrum_bars,
-                "bpm": float(self.estimated_bpm),
-                "bpm_confidence": float(self.bpm_confidence),
+                "bpm": float(self.api_bpm if self.api_bpm >= 45.0 else self.estimated_bpm),
+                "bpm_confidence": float(0.96 if self.api_bpm >= 45.0 else self.bpm_confidence),
+                "bpm_source": str(self.bpm_source),
+                "api_bpm": float(self.api_bpm),
                 "overdrive": self.overdrive_mode,
                 "raw_peak": float(self.raw_input_peak),
                 "agc_gain": float(self.current_agc_gain),
@@ -308,7 +381,7 @@ class BeatDetector:
                 "sub_flux": 0.0,
                 "grid_mult": 1.0,
                 "is_attack_transient": True,
-                "engine_name": "colors2.0" if (self.smart_mode and not self.overdrive_mode) else "colors1.0",
+                "engine_name": eng_out,
             }
 
         # 2. Dynamic Automatic Gain Control (AGC)
@@ -334,12 +407,14 @@ class BeatDetector:
 
         # 4. Band Energies
         sub_slice = fft_mag[self.sub_bass_bins[0]:self.sub_bass_bins[1]]
+        kick_slice = fft_mag[self.kick_punch_bins[0]:self.kick_punch_bins[1]]
         bass_slice = fft_mag[self.bass_bins[0]:self.bass_bins[1]]
         mid_slice = fft_mag[self.mid_bins[0]:self.mid_bins[1]]
         high_slice = fft_mag[self.high_bins[0]:self.high_bins[1]]
         hihat_slice = fft_mag[self.hihat_bins[0]:self.hihat_bins[1]]
 
         curr_sub_bass = float(np.sqrt(np.mean(sub_slice**2))) if len(sub_slice) > 0 else 0.0
+        curr_kick = float(np.sqrt(np.mean(kick_slice**2))) if len(kick_slice) > 0 else 0.0
         curr_bass = float(np.sqrt(np.mean(bass_slice**2))) if len(bass_slice) > 0 else 0.0
         curr_mid = float(np.sqrt(np.mean(mid_slice**2))) if len(mid_slice) > 0 else 0.0
         curr_high = float(np.sqrt(np.mean(high_slice**2))) if len(high_slice) > 0 else 0.0
@@ -348,12 +423,14 @@ class BeatDetector:
 
         # 5. Spectral Flux (Attack / Rising Edge)
         sub_flux = max(0.0, curr_sub_bass - self.prev_sub_bass_energy)
+        kick_flux = max(0.0, curr_kick - self.prev_kick_punch_energy)
         bass_flux = max(0.0, curr_bass - self.prev_bass_energy)
         high_flux = max(0.0, curr_high - self.prev_high_energy)
         hihat_flux = max(0.0, curr_hihat - self.prev_hihat_energy)
         total_flux = max(0.0, curr_total - self.prev_total_energy)
 
         self.prev_sub_bass_energy = curr_sub_bass
+        self.prev_kick_punch_energy = curr_kick
         self.prev_bass_energy = curr_bass
         self.prev_high_energy = curr_high
         self.prev_hihat_energy = curr_hihat
@@ -361,11 +438,16 @@ class BeatDetector:
 
         self.sub_flux_history.append(sub_flux)
         self.sub_energy_history.append(curr_sub_bass)
+        self.kick_flux_history.append(kick_flux)
+        self.kick_energy_history.append(curr_kick)
         self.bass_flux_history.append(bass_flux)
         self.high_flux_history.append(high_flux)
         self.hihat_flux_history.append(hihat_flux)
         self.total_energy_history.append(curr_total)
         self.bass_energy_history.append(curr_bass)
+
+        # Record composite percussive onset signal for autocorrelation BPM tracker
+        self.onset_history.append((now, kick_flux + 0.65 * high_flux))
 
         # Percussive High-Frequency Content (HFC) for transient crack extraction
         num_fft = len(fft_mag)
@@ -376,10 +458,13 @@ class BeatDetector:
         self.hfc_history.append(hfc_flux)
 
         is_smart_active = bool(self.smart_mode and not self.overdrive_mode)
+        is_c3_active = bool(is_smart_active and self.engine_mode == "colors3.0")
+        eff_bpm = self.api_bpm if (self.api_bpm >= 45.0) else self.estimated_bpm
+        eff_conf = 0.96 if (self.api_bpm >= 45.0) else self.bpm_confidence
 
         # Phase-Locked Loop (PLL) & Intelligent Rhythm Grid Expectation
-        if is_smart_active and self.estimated_bpm > 45.0 and self.bpm_confidence > 0.20:
-            beat_period = 60.0 / self.estimated_bpm
+        if is_smart_active and eff_bpm > 45.0 and eff_conf > 0.20:
+            beat_period = 60.0 / eff_bpm
             if self.last_grid_anchor == 0.0:
                 self.last_grid_anchor = now
             dt_anchor = max(0.0, now - self.last_grid_anchor)
@@ -389,7 +474,7 @@ class BeatDetector:
             signed_err = phi if phi <= 0.5 else (phi - 1.0)
             self.phase_error = float(signed_err)
             self.phase_drift_ms = float(signed_err * beat_period * 1000.0)
-            self.tempo_stability = float(min(100.0, max(0.0, self.bpm_confidence * 100.0)))
+            self.tempo_stability = float(min(100.0, max(0.0, eff_conf * 100.0)))
 
             dist_downbeat = min(phi, 1.0 - phi)
             dist_backbeat = abs(phi - 0.5)
@@ -400,27 +485,39 @@ class BeatDetector:
             self.is_on_grid_backbeat = (dist_backbeat < 0.10)
 
             if self.is_on_grid_downbeat:
-                grid_mult = 0.85
+                grid_mult = 0.80 if is_c3_active else 0.85
             elif self.is_on_grid_backbeat:
-                grid_mult = 0.92
+                grid_mult = 0.90 if is_c3_active else 0.92
             elif dist_16th < 0.08:
-                grid_mult = 1.05
+                grid_mult = 1.25 if is_c3_active else 1.05
             else:
                 dead_zone_ratio = min(1.0, (dist_grid - 0.08) / 0.12)
-                grid_mult = 1.0 + 0.60 * dead_zone_ratio * self.bpm_confidence
+                dead_boost = 0.95 if is_c3_active else 0.60
+                grid_mult = 1.0 + dead_boost * dead_zone_ratio * eff_conf
         else:
             self.beat_phase = 0.0
             self.phase_error = 0.0
             self.phase_drift_ms = 0.0
-            self.tempo_stability = float(min(100.0, max(0.0, self.bpm_confidence * 100.0)))
+            self.tempo_stability = float(min(100.0, max(0.0, eff_conf * 100.0)))
             self.is_on_grid_downbeat = True
             self.is_on_grid_backbeat = True
             grid_mult = 1.0
             beat_period = 0.50
 
-        # Cooldowns and Threshold multipliers based on Smart vs Classic / Overdrive
-        if is_smart_active:
-            if self.estimated_bpm > 45.0:
+        # Cooldowns and Threshold multipliers based on colors3.0 vs colors2.0 vs Classic / Overdrive
+        if is_c3_active:
+            if eff_bpm > 45.0:
+                k_cd = max(0.18, min(0.32, beat_period * 0.62))
+                s_cd = max(0.18, min(0.30, beat_period * 0.60))
+            else:
+                k_cd = 0.22
+                s_cd = 0.22
+            h_cd = 0.12
+            base_mult = 1.85 / max(0.1, self.user_sensitivity)
+            gate = 0.050
+            sub_gate = 0.045
+        elif is_smart_active:
+            if eff_bpm > 45.0:
                 k_cd = max(0.12, min(0.24, beat_period * 0.40))
                 s_cd = max(0.10, min(0.20, beat_period * 0.36))
                 h_cd = max(0.06, min(0.14, beat_period * 0.22))
@@ -450,52 +547,74 @@ class BeatDetector:
         # 6. Dynamic Threshold for Kick (Punch) & 808 Sub-Bass
         is_kick_beat = False
         is_808 = False
+        kick_strength = 0.0
 
-        # 808 Attack Transient vs Sustain Resonance Separation (Smart Mode only)
+        # 808 Attack Transient vs Sustain Resonance Separation (Smart / colors3.0)
         mean_hfc = float(np.mean(self.hfc_history)) if len(self.hfc_history) >= 4 else 0.0
         dynamic_thresh_estimate = float(np.mean(self.bass_flux_history)) if len(self.bass_flux_history) >= 4 else 0.02
-        if is_smart_active and (now - self.last_808_time < 0.20):
+        if is_smart_active and (now - self.last_808_time < 0.22):
             is_attack_transient = (bass_flux > dynamic_thresh_estimate * 1.35 or hfc_flux > mean_hfc * 1.4)
         else:
             is_attack_transient = True
 
-        if is_smart_active and not is_attack_transient and curr_sub_bass > sub_gate and (now - self.last_808_time < 0.20):
+        if is_smart_active and not is_attack_transient and curr_sub_bass > sub_gate and (now - self.last_808_time < 0.22):
             if (now - getattr(self, "_last_tail_gate_log", 0.0)) >= 0.15:
                 self._last_tail_gate_log = now
                 self._log_event(f"[808 TAIL GATED] sustain decay {curr_sub_bass:.2f} suppressed (flux {bass_flux:.3f} <= thresh)")
 
         dynamic_thresh = 0.05
         if len(self.bass_flux_history) >= 8:
-            flux_mean = float(np.mean(self.bass_flux_history))
-            flux_std = float(np.std(self.bass_flux_history))
-            bass_mean = float(np.mean(self.bass_energy_history))
+            if is_c3_active and len(self.kick_flux_history) >= 8:
+                k_med = float(np.median(self.kick_flux_history))
+                k_mean = float(np.mean(self.kick_flux_history))
+                k_std = float(np.std(self.kick_flux_history))
+                k_e_med = float(np.median(self.kick_energy_history))
+                dynamic_thresh = max(k_med * 1.60, k_mean + (base_mult * 0.85 * grid_mult) * k_std)
+                # Exceptional loud double-kick can override cooldown down to 140ms
+                double_kick_ok = (kick_flux > dynamic_thresh * 1.90) and (now - self.last_kick_time >= 0.14)
+                if (
+                    kick_flux > dynamic_thresh
+                    and curr_kick > gate
+                    and curr_kick > max(gate, k_e_med * 1.22)
+                    and ((now - self.last_kick_time >= k_cd) or double_kick_ok)
+                    and is_attack_transient
+                ):
+                    is_kick_beat = True
+                    kick_strength = min(1.0, max(0.55, float(kick_flux / max(1e-4, dynamic_thresh * 1.8))))
+            else:
+                flux_mean = float(np.mean(self.bass_flux_history))
+                flux_std = float(np.std(self.bass_flux_history))
+                bass_mean = float(np.mean(self.bass_energy_history))
+                dynamic_thresh = flux_mean + (base_mult * 0.55 * grid_mult) * flux_std
 
-            dynamic_thresh = flux_mean + (base_mult * 0.55 * grid_mult) * flux_std
-
-            if (
-                bass_flux > dynamic_thresh
-                and curr_bass > gate
-                and curr_bass > (bass_mean * (1.02 if (self.overdrive_mode or not is_smart_active) else 1.05))
-                and (now - self.last_kick_time >= k_cd)
-                and is_attack_transient
-            ):
-                is_kick_beat = True
+                if (
+                    bass_flux > dynamic_thresh
+                    and curr_bass > gate
+                    and curr_bass > (bass_mean * (1.02 if (self.overdrive_mode or not is_smart_active) else 1.05))
+                    and (now - self.last_kick_time >= k_cd)
+                    and is_attack_transient
+                ):
+                    is_kick_beat = True
+                    kick_strength = min(1.0, max(0.60, float(curr_bass * 1.6)))
 
         # Specialized 808 Sub-Bass Impact (30Hz - 110Hz fundamental rumble)
         sub_thresh = 0.04
         if len(self.sub_flux_history) >= 8:
             sub_mean = float(np.mean(self.sub_flux_history))
             sub_std = float(np.std(self.sub_flux_history))
-            sub_thresh = sub_mean + (base_mult * 0.52 * grid_mult) * sub_std
+            sub_scale = 0.90 if is_c3_active else 0.52
+            sub_thresh = sub_mean + (base_mult * sub_scale * grid_mult) * sub_std
 
             if (
                 sub_flux > sub_thresh
                 and curr_sub_bass > sub_gate
+                and (not is_c3_active or sub_flux > float(np.median(self.sub_flux_history)) * 1.55)
                 and (now - self.last_kick_time >= k_cd)
                 and is_attack_transient
             ):
                 is_808 = True
                 is_kick_beat = True
+                kick_strength = max(kick_strength, min(1.0, max(0.65, float(curr_sub_bass * 1.8))))
                 self.last_808_time = now
 
         if is_kick_beat:
@@ -505,18 +624,16 @@ class BeatDetector:
                 sub_ratio = sub_flux / max(1e-4, sub_thresh)
                 self._log_event(f"[808 SUB] sub_flux {sub_flux:.3f} > thresh {sub_thresh:.3f} (ratio {sub_ratio:.2f}x) deep sub {curr_sub_bass:.2f}")
             else:
-                ratio = bass_flux / max(1e-4, dynamic_thresh)
+                ratio = (kick_flux if is_c3_active else bass_flux) / max(1e-4, dynamic_thresh)
                 grid_str = f"PLL on-grid phi {self.beat_phase:.2f}" if self.is_on_grid_downbeat else f"off-grid phi {self.beat_phase:.2f}"
-                self._log_event(f"[KICK] bass_flux {bass_flux:.3f} > thresh {dynamic_thresh:.3f} (ratio {ratio:.2f}x) {grid_str}")
+                self._log_event(f"[KICK] flux {(kick_flux if is_c3_active else bass_flux):.3f} > thresh {dynamic_thresh:.3f} (ratio {ratio:.2f}x) {grid_str}")
                 if self.is_on_grid_downbeat:
                     self._log_event(f"[PLL] On-grid downbeat confirmed (phase {self.beat_phase:.2f}) -> Flash")
 
-            if is_smart_active and self.estimated_bpm > 45.0 and self.bpm_confidence > 0.20:
-                T_beat = 60.0 / self.estimated_bpm
+            if is_smart_active and eff_bpm > 45.0 and eff_conf > 0.20:
+                T_beat = 60.0 / eff_bpm
                 offset = (now - self.last_grid_anchor) % T_beat
-                if offset < T_beat * 0.35:
-                    self.last_grid_anchor = now - (offset * 0.25)
-                elif offset > T_beat * 0.6:
+                if offset < T_beat * 0.35 or offset > T_beat * 0.6:
                     self.last_grid_anchor = now - (offset * 0.25)
             else:
                 self.last_grid_anchor = now
@@ -525,23 +642,35 @@ class BeatDetector:
             self.last_gated_log_time = now
             self._log_event(f"[808 TAIL GATED] sustain decay {sub_flux:.2f} suppressed (flux < tail_th {sub_thresh:.2f}) -> black cut")
 
+        # Periodic autocorrelation tempo tracker in colors3.0 when API BPM is not active
+        if is_c3_active and self.api_bpm < 45.0:
+            self._autocorr_frame_counter += 1
+            if self._autocorr_frame_counter >= 18:
+                self._autocorr_frame_counter = 0
+                self._update_autocorr_bpm()
+
         # 7. Dynamic Threshold for Snare
         is_snare_beat = False
+        snare_strength = 0.0
         high_thresh = 0.04
         if len(self.high_flux_history) >= 8:
             high_mean = float(np.mean(self.high_flux_history))
             high_std = float(np.std(self.high_flux_history))
-            snare_grid_factor = 0.88 if (is_smart_active and self.is_on_grid_backbeat) else (1.0 if not is_smart_active else 1.15)
-            high_thresh = high_mean + (base_mult * 0.65 * snare_grid_factor) * high_std
-
-            is_pure_snare = (curr_sub_bass < 0.16 or curr_high > curr_sub_bass * 0.75) if is_smart_active else True
+            snare_grid_factor = (0.82 if is_c3_active else 0.88) if (is_smart_active and self.is_on_grid_backbeat) else (1.0 if not is_smart_active else (1.35 if is_c3_active else 1.15))
+            snare_scale = 1.05 if is_c3_active else 0.65
+            high_thresh = high_mean + (base_mult * snare_scale * snare_grid_factor) * high_std
+            snare_gate = 0.028 if is_c3_active else 0.012
+            is_pure_snare = (curr_sub_bass < 0.16 or curr_high > curr_sub_bass * (0.85 if is_c3_active else 0.75)) if is_smart_active else True
+            has_crack = True if not is_c3_active else (hfc_flux > mean_hfc * 1.25 or high_flux > high_thresh * 1.25)
             if (
                 high_flux > high_thresh
-                and curr_high > 0.012
+                and curr_high > snare_gate
                 and (now - self.last_snare_time >= s_cd)
                 and is_pure_snare
+                and has_crack
             ):
                 is_snare_beat = True
+                snare_strength = min(1.0, max(0.55, float(high_flux / max(1e-4, high_thresh * 1.7))))
                 self.last_snare_time = now
                 s_ratio = high_flux / max(1e-4, high_thresh)
                 self._log_event(f"[SNARE] high_flux {high_flux:.3f} > thresh {high_thresh:.3f} (ratio {s_ratio:.2f}x) backbeat on-grid")
@@ -565,12 +694,29 @@ class BeatDetector:
                     self._last_hihat_log = now
                     self._log_event(f"[HIHAT] hihat_flux {hihat_flux:.3f} > thresh {hihat_thresh:.3f}")
 
-        # 9. Heavy Drop Detection
+        # 9. Heavy Drop Detection (Single-edge structural surge with 3.5s lock in colors3.0)
         is_drop = False
-        if len(self.total_energy_history) >= 10:
+        drop_strength = 0.0
+        if is_c3_active:
+            if len(self.total_energy_history) >= 12 and (now - self.last_drop_time >= 3.5):
+                avg_tot = float(np.mean(self.total_energy_history))
+                long_ref = max(avg_tot, self.long_energy) if self.long_energy > 0.0 else avg_tot
+                bass_ref = float(np.mean(self.bass_energy_history)) if len(self.bass_energy_history) >= 8 else curr_bass
+                has_punch_edge = (kick_flux > dynamic_thresh * 1.25) or (sub_flux > sub_thresh * 1.35)
+                if (
+                    curr_total > max(0.18, long_ref * 1.75)
+                    and curr_bass > max(0.24, bass_ref * 1.65)
+                    and has_punch_edge
+                ):
+                    is_drop = True
+                    drop_strength = min(1.0, max(0.85, float(curr_bass / max(0.15, bass_ref * 1.8))))
+                    self.last_drop_time = now
+                    self._log_event(f"[DROP IMPACT] structural surge tot {curr_total:.2f} > {long_ref:.2f}, bass {curr_bass:.2f}")
+        elif len(self.total_energy_history) >= 10:
             avg_tot = float(np.mean(self.total_energy_history))
             if curr_total > avg_tot * 1.6 and curr_bass > 0.12:
                 is_drop = True
+                drop_strength = 1.0
                 if (now - getattr(self, "_last_drop_log", 0.0)) >= 0.50:
                     self._last_drop_log = now
                     self._log_event(f"[DROP] explosive bass surge {curr_bass:.2f} > avg {avg_tot:.2f}")
@@ -778,8 +924,11 @@ class BeatDetector:
             "is_kick": is_kick_beat,
             "is_808": is_808,
             "is_snare": is_snare_beat,
-            "is_hihat": is_hihat_beat,
+            "is_hihat": False if is_c3_active else is_hihat_beat,
             "is_drop": is_drop,
+            "kick_strength": float(kick_strength),
+            "snare_strength": float(snare_strength),
+            "drop_strength": float(drop_strength),
             "beat_phase": float(self.beat_phase),
             "is_downbeat": bool(self.is_on_grid_downbeat),
             "is_backbeat": bool(self.is_on_grid_backbeat),
@@ -790,8 +939,10 @@ class BeatDetector:
             "hihat_level": min(1.0, float(self.hihat_level)),
             "total_level": min(1.0, float(self.total_level)),
             "spectrum_bars": self.spectrum_bars,
-            "bpm": float(self.estimated_bpm),
-            "bpm_confidence": float(self.bpm_confidence),
+            "bpm": float(self.api_bpm if self.api_bpm >= 45.0 else self.estimated_bpm),
+            "bpm_confidence": float(0.96 if self.api_bpm >= 45.0 else self.bpm_confidence),
+            "bpm_source": str(self.bpm_source),
+            "api_bpm": float(self.api_bpm),
             "overdrive": self.overdrive_mode,
             "raw_peak": float(self.raw_input_peak),
             "agc_gain": float(self.current_agc_gain),
@@ -822,8 +973,52 @@ class BeatDetector:
             "sub_flux": float(sub_flux) if 'sub_flux' in locals() else 0.0,
             "grid_mult": float(grid_mult) if 'grid_mult' in locals() else 1.0,
             "is_attack_transient": bool(is_attack_transient) if 'is_attack_transient' in locals() else True,
-            "engine_name": "colors2.0" if is_smart_active else "colors1.0",
+            "engine_name": (self.engine_mode if is_smart_active else "colors1.0"),
         }
+
+    def _update_autocorr_bpm(self):
+        """Estimate true song tempo from onset flux peak spacing in colors3.0 when API BPM is absent."""
+        if len(self.onset_history) < 40:
+            return
+        t0 = self.onset_history[-1][0]
+        recent = [(t, v) for (t, v) in self.onset_history if (t0 - t) <= 3.8]
+        if len(recent) < 30:
+            return
+
+        vals = np.array([v for _, v in recent], dtype=np.float32)
+        times = np.array([t for t, _ in recent], dtype=np.float32)
+        med = float(np.median(vals))
+        thresh = med + float(np.std(vals)) * 1.15
+        peaks = [float(times[i]) for i in range(1, len(vals) - 1)
+                 if vals[i] > thresh and vals[i] >= vals[i - 1] and vals[i] >= vals[i + 1]]
+        if len(peaks) < 4:
+            return
+
+        best_bpm = 0.0
+        best_score = 0.0
+        for cand_bpm in range(72, 176, 2):
+            period = 60.0 / cand_bpm
+            score = 0.0
+            for idx in range(len(peaks)):
+                for j in range(idx + 1, len(peaks)):
+                    dt = peaks[j] - peaks[idx]
+                    if dt > period * 4.5:
+                        break
+                    phase_err = abs((dt / period) - round(dt / period))
+                    if phase_err < 0.08:
+                        score += (1.0 - phase_err * 8.0)
+            if score > best_score:
+                best_score = score
+                best_bpm = float(cand_bpm)
+
+        if best_bpm > 0.0 and best_score >= 3.0:
+            if self.estimated_bpm == 0.0:
+                self.estimated_bpm = best_bpm
+            else:
+                # Avoid erratic flips; blend smoothly
+                if abs(best_bpm - self.estimated_bpm) <= 22.0 or self.bpm_confidence < 0.50:
+                    self.estimated_bpm = self.estimated_bpm * 0.65 + best_bpm * 0.35
+            self.bpm_confidence = max(self.bpm_confidence, min(0.92, best_score / max(4.0, len(peaks) * 1.2)))
 
     def _smooth_level(self, current, target, rise_rate, decay_rate):
         if target > current:

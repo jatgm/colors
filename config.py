@@ -36,6 +36,7 @@ HIGH_FREQ_RANGE = (2800, 7500)
 HIHAT_FREQ_RANGE = (7500, 16000)
 
 # Strobe Modes / Detection Engines
+MODE_COLORS_3_0 = "colors3.0"
 MODE_COLORS_2_0 = "colors2.0"
 MODE_COLORS_1_0 = "colors1.0"
 MODE_SMART_RHYTHM = MODE_COLORS_2_0  # Engine alias
@@ -56,6 +57,7 @@ MODE_MONOCHROME = "Monochrome Blitz"
 
 STROBE_MODES = [
     MODE_COLORS_2_0,
+    MODE_COLORS_3_0,
     MODE_COLORS_1_0,
     MODE_PSYCHO_OVERDRIVE,
     MODE_RED_ONLY,

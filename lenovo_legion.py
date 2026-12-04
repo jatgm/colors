@@ -453,9 +453,11 @@ class LegionLightingEngine:
             new_flash = True
 
         is_hihat_allowed = m_mode not in (
+            getattr(config, "MODE_COLORS_3_0", "colors3.0"),
             getattr(config, "MODE_STROBE_2_0", "colors2.0"),
             getattr(config, "MODE_COLORS_2_0", "colors2.0"),
             getattr(config, "MODE_BASS_ONLY", "[BASS] Bass Only"),
+            "colors3.0",
             "colors2.0",
             "MODE_STROBE_2_0",
             "MODE_BASS_ONLY",

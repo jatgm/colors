@@ -16,7 +16,9 @@ import threading
 import asyncio
 import datetime
 import hashlib
+import json
 import subprocess
+import urllib.parse
 import urllib.request
 from typing import List, Tuple, Optional, Dict, Any
 import numpy as np
@@ -32,6 +34,72 @@ DEFAULT_ALBUM_PALETTE: List[Tuple[int, int, int]] = [
     (255, 230, 0),    # Sunburst Gold
     (0, 255, 170),    # Mint Neon
 ]
+
+
+def fetch_track_bpm_metadata(title: str, artist: str, timeout: float = 3.5) -> Tuple[float, str, str]:
+    """Query public zero-key APIs (AcousticBrainz/MusicBrainz, Deezer) for track BPM & key.
+    Returns (bpm, source_label, key_str). Returns (0.0, '', '') on miss/offline.
+    """
+    clean_title = (title or "").strip()
+    clean_artist = (artist or "").strip()
+    if not clean_title:
+        return 0.0, "", ""
+
+    headers = {"User-Agent": "colors-visualizer/3.0 (https://github.com/jatgm/colors)"}
+
+    # 1. MusicBrainz -> AcousticBrainz low-level rhythm + tonal metadata
+    try:
+        q_terms = [f'recording:"{clean_title}"']
+        if clean_artist:
+            q_terms.append(f'artist:"{clean_artist}"')
+        mb_query = urllib.parse.quote(" AND ".join(q_terms))
+        mb_url = f"https://musicbrainz.org/ws/2/recording/?query={mb_query}&limit=3&fmt=json"
+        req = urllib.request.Request(mb_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            mb_data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        for rec in mb_data.get("recordings", [])[:3]:
+            mbid = rec.get("id")
+            if not mbid:
+                continue
+            try:
+                ab_url = f"https://acousticbrainz.org/api/v1/{mbid}/low-level"
+                ab_req = urllib.request.Request(ab_url, headers=headers)
+                with urllib.request.urlopen(ab_req, timeout=min(3.0, timeout)) as ab_resp:
+                    ab_data = json.loads(ab_resp.read().decode("utf-8", errors="ignore"))
+                bpm_val = float(ab_data.get("rhythm", {}).get("bpm", 0.0) or 0.0)
+                if 45.0 <= bpm_val <= 220.0:
+                    tonal = ab_data.get("tonal", {})
+                    key_name = str(tonal.get("key_key", "") or "")
+                    return bpm_val, "AcousticBrainz", key_name
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    # 2. Deezer Public Search -> Track Metadata fallback
+    try:
+        dz_query = urllib.parse.quote(f"{clean_artist} {clean_title}".strip())
+        dz_url = f"https://api.deezer.com/search?q={dz_query}&limit=3"
+        req = urllib.request.Request(dz_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            dz_data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        for item in dz_data.get("data", [])[:3]:
+            tid = item.get("id")
+            if not tid:
+                continue
+            try:
+                t_req = urllib.request.Request(f"https://api.deezer.com/track/{tid}", headers=headers)
+                with urllib.request.urlopen(t_req, timeout=min(3.0, timeout)) as t_resp:
+                    t_data = json.loads(t_resp.read().decode("utf-8", errors="ignore"))
+                bpm_val = float(t_data.get("bpm", 0.0) or 0.0)
+                if 45.0 <= bpm_val <= 220.0:
+                    return bpm_val, "Deezer", ""
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    return 0.0, "", ""
 
 
 def generate_song_waveform(title: str, artist: str, duration: float, num_bars: int = 240, channel: int = 0) -> np.ndarray:
@@ -384,6 +452,13 @@ class MediaArtManager:
         self.current_waveform_r = np.zeros(self.num_waveform_bars, dtype=np.float32)
         self._seek_queue: queue.Queue = queue.Queue()
 
+        # Asynchronous Track BPM / Key Oracle cache (MusicBrainz/AcousticBrainz & Deezer)
+        self.track_bpm = 0.0
+        self.track_bpm_source = ""
+        self.track_key = ""
+        self._bpm_cache: Dict[str, Tuple[float, str, str]] = {}
+        self._bpm_inflight: set = set()
+
         # Worker thread
         self._thread = threading.Thread(target=self._worker_thread_main, daemon=True, name="MediaArtWorker")
         self._thread.start()
@@ -428,7 +503,48 @@ class MediaArtManager:
                 "num_bars": self.num_waveform_bars,
                 "is_playing": is_playing,
                 "is_paused": self.is_paused,
+                "track_bpm": self.track_bpm,
+                "track_bpm_source": self.track_bpm_source,
+                "track_key": self.track_key,
             }
+
+    def _schedule_bpm_lookup(self, track_id: str, title: str, artist: str):
+        """Kick off a non-blocking background API BPM lookup when active track changes."""
+        if not track_id or not title:
+            with self.lock:
+                self.track_bpm = 0.0
+                self.track_bpm_source = ""
+                self.track_key = ""
+            return
+
+        with self.lock:
+            cached = self._bpm_cache.get(track_id)
+            if cached is not None:
+                self.track_bpm, self.track_bpm_source, self.track_key = cached
+                return
+            self.track_bpm = 0.0
+            self.track_bpm_source = ""
+            self.track_key = ""
+            if track_id in self._bpm_inflight:
+                return
+            self._bpm_inflight.add(track_id)
+
+        def _worker():
+            res = (0.0, "", "")
+            try:
+                res = fetch_track_bpm_metadata(title, artist)
+            except Exception:
+                res = (0.0, "", "")
+            with self.lock:
+                self._bpm_inflight.discard(track_id)
+                self._bpm_cache[track_id] = res
+                # Apply only if same track is still playing
+                cur_id_win = f"{self.artist} - {self.title} ({self.album})"
+                cur_id_mac = f"{self.artist.strip().lower()} - {self.title.strip().lower()}"
+                if track_id in (cur_id_win, cur_id_mac) or (title == self.title and artist == self.artist):
+                    self.track_bpm, self.track_bpm_source, self.track_key = res
+
+        threading.Thread(target=_worker, daemon=True, name="TrackBpmLookup").start()
 
     def seek(self, progress: float):
         """Seek timeline playback progress (0.0 to 1.0)."""
@@ -614,6 +730,7 @@ return "NONE"
 
                     if track_changed:
                         last_track_id = track_id
+                        self._schedule_bpm_lookup(track_id, title, artist)
                         with self.lock:
                             if track_id in self._waveform_cache:
                                 self.current_waveform = self._waveform_cache[track_id].copy()
@@ -867,6 +984,7 @@ return "NONE"
             # If track changed or thumbnail not yet extracted for current track
             track_changed = (track_id != self._last_processed_id)
             if track_changed:
+                self._schedule_bpm_lookup(track_id, title, artist)
                 with self.lock:
                     # Switch waveform contour to cached or generate authentic contour
                     if track_id in self._waveform_cache:

@@ -292,6 +292,14 @@ class AudioCaptureManager:
         if hasattr(self, "detector") and self.detector:
             self.detector.set_smart_mode(enabled)
 
+    def set_engine_mode(self, engine_name):
+        if hasattr(self, "detector") and self.detector:
+            self.detector.set_engine_mode(engine_name)
+
+    def set_track_metadata(self, api_bpm=0.0, source="", track_key=""):
+        if hasattr(self, "detector") and self.detector:
+            self.detector.set_track_metadata(api_bpm=api_bpm, source=source, track_key=track_key)
+
     def set_timeline_context(self, progress, duration=0.0, is_playing=True):
         """Provide Spotify/OS media timeline context to calibrate song section priors."""
         if hasattr(self, "detector") and self.detector:
@@ -355,8 +363,14 @@ class AudioCaptureManager:
             self.latest_state["hihat_level"] = result["hihat_level"]
             self.latest_state["total_level"] = result["total_level"]
             self.latest_state["spectrum_bars"] = result["spectrum_bars"]
-            self.latest_state["bpm"] = result["bpm"]
+            self.latest_state["bpm"] = result.get("bpm", 0.0)
             self.latest_state["bpm_confidence"] = result["bpm_confidence"]
+            self.latest_state["bpm_source"] = result.get("bpm_source", "AUDIO")
+            self.latest_state["api_bpm"] = result.get("api_bpm", 0.0)
+            self.latest_state["kick_strength"] = result.get("kick_strength", 0.0)
+            self.latest_state["snare_strength"] = result.get("snare_strength", 0.0)
+            self.latest_state["drop_strength"] = result.get("drop_strength", 0.0)
+            self.latest_state["engine_name"] = result.get("engine_name", "colors3.0")
             self.latest_state["raw_waveform"] = waveform
             self.latest_state["raw_peak"] = result.get("raw_peak", 0.0)
             self.latest_state["agc_gain"] = result.get("agc_gain", 1.0)

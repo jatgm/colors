@@ -16,6 +16,7 @@ from config import (
     MAX_DECAY_RATE,
     MIN_PREAMP_GAIN,
     MAX_PREAMP_GAIN,
+    MODE_COLORS_3_0,
     MODE_COLORS_2_0,
     MODE_COLORS_1_0,
     MODE_SMOOTH_PULSE,
@@ -59,8 +60,12 @@ class ColorsApp:
         self.last_media_update_count = -1
         self.last_spotify_check = 0.0
 
-        # Default to Album Cover Art Strobe Mode & Palette
+        # Default to Album Cover Art Strobe Mode & Engine 3 (colors3.0 Beat-Lock & Drop Impact)
         self.visualizer.set_mode(MODE_ALBUM_ART)
+        self.visualizer.engine_name = MODE_COLORS_3_0
+        self.visualizer._preferred_smart_engine = MODE_COLORS_3_0
+        if hasattr(self.audio_mgr, "set_engine_mode"):
+            self.audio_mgr.set_engine_mode(MODE_COLORS_3_0)
 
         # Engage Crazy Overdrive Mode by default for maximum strobe intensity!
         # Launch in Smart Rhythmic Mode by default (Overdrive accessible via hotkey X or HUD toggle)
@@ -200,6 +205,9 @@ class ColorsApp:
                         elif event.key in (pygame.K_1, pygame.K_q):
                             # Toggle Bass Only Mode (Sub-Bass & Kick Strobe)
                             self.visualizer.toggle_bass_only()
+                        elif event.key in (pygame.K_6,):
+                            # Switch directly to colors3.0 Beat-Lock Engine
+                            self.visualizer.set_engine(MODE_COLORS_3_0)
                         elif event.key in (pygame.K_2, pygame.K_w):
                             # Set / Toggle colors2.0 Engine (Does not affect light mode)
                             if not self.visualizer.is_colors_2_0_active():
@@ -281,6 +289,11 @@ class ColorsApp:
                             )
                             if not consumed and is_double and not self.hud.show_sync_modal and not getattr(self.hud, "open_dropdown", None):
                                 self.cycle_display_mode()
+                        elif event.button == 3:
+                            eng_btn = getattr(self.hud, "btn_engine", None)
+                            eng_bdg = getattr(self.hud, "badge_engine", None)
+                            if (eng_btn and eng_btn.collidepoint(event.pos)) or (eng_bdg and eng_bdg.collidepoint(event.pos)):
+                                self.visualizer.set_engine(MODE_COLORS_3_0)
 
                     elif event.type == pygame.MOUSEBUTTONUP:
                         if event.button == 1:
@@ -364,6 +377,12 @@ class ColorsApp:
                     tl_playing = tl_info.get("is_playing", False)
                     if hasattr(self.audio_mgr, "set_timeline_context"):
                         self.audio_mgr.set_timeline_context(tl_prog, tl_dur, tl_playing)
+                    if hasattr(self.audio_mgr, "set_track_metadata"):
+                        self.audio_mgr.set_track_metadata(
+                            tl_info.get("track_bpm", 0.0),
+                            tl_info.get("track_bpm_source", ""),
+                            tl_info.get("track_key", ""),
+                        )
 
                     audio_state = self.audio_mgr.get_latest_state()
 
@@ -394,10 +413,12 @@ class ColorsApp:
                     audio_state["duration"] = tl_dur
                     audio_state["position"] = tl_pos
 
-                    # Keep audio detector synchronized with smart vs classic mode
+                    # Keep audio detector synchronized with active engine (colors3.0 / colors2.0 / colors1.0)
                     is_smart = self.visualizer.is_smart_mode_active()
                     if hasattr(self.audio_mgr, "set_smart_mode"):
                         self.audio_mgr.set_smart_mode(is_smart)
+                    if hasattr(self.audio_mgr, "set_engine_mode") and hasattr(self.visualizer, "get_active_engine_name"):
+                        self.audio_mgr.set_engine_mode(self.visualizer.get_active_engine_name())
                     if hasattr(self.audio_mgr, "set_overdrive"):
                         self.audio_mgr.set_overdrive(self.visualizer.overdrive_mode or self.visualizer.mode in (MODE_CLASSIC_RAPID, MODE_PSYCHO_OVERDRIVE))
 

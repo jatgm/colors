@@ -162,19 +162,6 @@ class ColorsApp:
                                 self.hud.entering_custom_host = False
                             continue
 
-                        # Startup Warning Dialog Handling
-                        if not self.hud.warning_dismissed:
-                            if event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                                self.hud.warning_dismissed = True
-                            elif event.key == pygame.K_s:
-                                self.visualizer.safe_mode = True
-                                self.visualizer.overdrive_mode = False
-                                self.audio_mgr.set_overdrive(False)
-                                self.hud.warning_dismissed = True
-                            elif event.key == pygame.K_ESCAPE:
-                                self.running = False
-                            continue
-
                         # Main Keybindings
                         if event.key == pygame.K_ESCAPE:
                             if self.hud.show_console:

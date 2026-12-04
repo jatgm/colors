@@ -57,7 +57,6 @@ class HUD:
         self.font_main = pygame.font.SysFont(font_stack, 14, bold=True)
         self.font_small = pygame.font.SysFont(font_stack, 13)
         self.font_tiny = pygame.font.SysFont(font_stack, 12)
-        self.font_warning = pygame.font.SysFont(font_stack, 14)
 
         # Inactivity & visibility state
         self.visible = True
@@ -66,7 +65,7 @@ class HUD:
         self.manually_hidden = False
 
         # Modals
-        self.warning_dismissed = False
+        self.warning_dismissed = True
         self.show_sync_modal = False
 
         # Direct host manual input
@@ -292,22 +291,6 @@ class HUD:
         self.btn_lenovo = pygame.Rect(panel_x + pad_x + (bw_tog + gap_tog) * 6, by_tog, bw_tog, btn_h)
         self.btn_sync = pygame.Rect(panel_x + pad_x + (bw_tog + gap_tog) * 7, by_tog, bw_tog, btn_h)
 
-    def _get_warning_dialog_layout(self):
-        """Unified hitbox and layout geometry for the photosensitivity safety modal."""
-        mon = self.active_mon_rect
-        dialog_w = min(720, mon.width - 40)
-        dialog_h = 304
-        dx = mon.x + (mon.width - dialog_w) // 2
-        dy = mon.y + (mon.height - dialog_h) // 2
-        dialog_rect = pygame.Rect(dx, dy, dialog_w, dialog_h)
-
-        btn_w1 = min(295, (dialog_w - 70) // 2)
-        btn_w2 = min(315, dialog_w - 70 - btn_w1)
-        btn_start = pygame.Rect(dx + 30, dy + 228, btn_w1, 48)
-        btn_safe = pygame.Rect(dx + 30 + btn_w1 + 10, dy + 228, btn_w2, 48)
-
-        return dialog_rect, btn_start, btn_safe
-
     def _get_sync_modal_layout(self):
         """Unified hitbox and layout geometry for multi-system Bluetooth & network sync modal."""
         mon = self.active_mon_rect
@@ -350,18 +333,6 @@ class HUD:
 
     def handle_mouse_down(self, pos, audio_mgr, visualizer, display_mgr, sync_mgr, on_display_change, razer_mgr=None, happylighting_mgr=None, lenovo_mgr=None, media_mgr=None):
         self.notify_interaction()
-
-        # Warning Dialog
-        if not self.warning_dismissed:
-            dialog_rect, btn_start, btn_safe_start = self._get_warning_dialog_layout()
-            if btn_start.collidepoint(pos):
-                self.warning_dismissed = True
-                return True
-            elif btn_safe_start.collidepoint(pos):
-                visualizer.safe_mode = True
-                self.warning_dismissed = True
-                return True
-            return False
 
         # Sync Modal
         if self.show_sync_modal:
@@ -665,10 +636,6 @@ class HUD:
 
     def render(self, screen, audio_mgr, visualizer, display_mgr, sync_mgr, audio_state, is_dual, razer_mgr=None, happylighting_mgr=None, lenovo_mgr=None, media_mgr=None):
         self._update_telemetry_history(audio_state, visualizer)
-
-        if not self.warning_dismissed:
-            self._render_warning_dialog(screen)
-            return
 
         if self.show_sync_modal:
             self._render_sync_modal(screen, sync_mgr)
@@ -1842,49 +1809,6 @@ class HUD:
                     self._render_button(overlay, layout["btn_submit"], "[SUBMIT]", (10, 80, 60), (0, 255, 180), 255)
                 else:
                     self._render_button(overlay, layout["btn_manual"], "[MANUAL] Enter Host IP / MAC", (25, 38, 55), (150, 180, 220), 255)
-
-        screen.blit(overlay, (0, 0))
-
-    def _render_warning_dialog(self, screen):
-        """Render high-tech epilepsy & photosensitivity safety warning dialog."""
-        dialog_rect, btn_start, btn_safe = self._get_warning_dialog_layout()
-        dx, dy = dialog_rect.x, dialog_rect.y
-
-        overlay = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 220))
-
-        pygame.draw.rect(overlay, (14, 18, 30), dialog_rect, border_radius=6)
-        pygame.draw.rect(overlay, (255, 60, 60), dialog_rect, width=1, border_radius=6)
-        self._draw_tech_corner_brackets(overlay, dialog_rect, (255, 70, 70), bracket_len=14, width=2)
-
-        warn_str = "// SYSTEM ADVISORY: PHOTOSENSITIVITY & SEIZURE RISK"
-        warn_font = self.font_title if (self.font_title.size(warn_str)[0] <= dialog_rect.width - 50) else self.font_section
-        warn_title = warn_font.render(warn_str, True, (255, 80, 80))
-        overlay.blit(warn_title, (dx + 25, dy + 22))
-
-        lines = [
-            "This application produces high-intensity strobing colors and rapid light flashes",
-            "synchronized to audio telemetry in real-time across connected displays.",
-            "",
-            "If you or anyone in your environment has an epileptic condition or experiences",
-            "light-triggered seizures, migraines, or severe eye strain, please engage",
-            "Safe Mode (gentle pulsing glow) or terminate execution immediately.",
-        ]
-        curr_y = dy + 62
-        for line in lines:
-            line_surf = self.font_small.render(line, True, (215, 225, 235))
-            overlay.blit(line_surf, (dx + 25, curr_y))
-            curr_y += 22
-
-        pygame.draw.rect(overlay, (80, 15, 30), btn_start, border_radius=4)
-        pygame.draw.rect(overlay, (255, 40, 80), btn_start, width=1, border_radius=4)
-        s_txt = self.font_main.render("ENGAGE FULL STROBE [ENTER]", True, (255, 255, 255))
-        overlay.blit(s_txt, (btn_start.x + (btn_start.width - s_txt.get_width()) // 2, btn_start.y + 16))
-
-        pygame.draw.rect(overlay, (10, 60, 40), btn_safe, border_radius=4)
-        pygame.draw.rect(overlay, (0, 220, 150), btn_safe, width=1, border_radius=4)
-        safe_txt = self.font_main.render("ENGAGE SAFE GLOW MODE [S]", True, (255, 255, 255))
-        overlay.blit(safe_txt, (btn_safe.x + (btn_safe.width - safe_txt.get_width()) // 2, btn_safe.y + 16))
 
         screen.blit(overlay, (0, 0))
 

@@ -1396,6 +1396,15 @@ class TestHardwareSyncWithAlbumArt(unittest.TestCase):
         self.assertEqual(m_eng.flash_timer, 0.0)
         self.assertEqual(l_eng.flash_timer, 0.0)
 
+    def test_no_startup_epilepsy_warning_screen(self):
+        """HUD starts directly in active visualizer mode with no epilepsy warning modal gate."""
+        from hud import HUD
+
+        hud = HUD(1280, 720)
+        self.assertTrue(hud.warning_dismissed)
+        self.assertFalse(hasattr(hud, "_render_warning_dialog"))
+        self.assertFalse(hasattr(hud, "_get_warning_dialog_layout"))
+
 
 if __name__ == "__main__":
     unittest.main()

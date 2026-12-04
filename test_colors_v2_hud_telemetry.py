@@ -60,7 +60,10 @@ class TestColorsRebrandingAndEngine(unittest.TestCase):
         self.assertTrue(self.visualizer.solid_color_active)
         self.assertEqual(self.visualizer.get_solid_color_name().lower(), "red")
 
-        # 3. Toggle engine back to colors2.0
+        # 3. Cycle engine through colors3.0 -> colors2.0 while preserving light mode
+        self.visualizer.toggle_engine()
+        self.assertTrue(self.visualizer.is_colors_3_0_active())
+        self.assertTrue(self.visualizer.solid_color_active)
         self.visualizer.toggle_engine()
         self.assertTrue(self.visualizer.is_colors_2_0_active())
         self.assertFalse(self.visualizer.is_colors_1_0_active())

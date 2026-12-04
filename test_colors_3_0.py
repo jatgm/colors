@@ -75,18 +75,14 @@ class TestEngine3Colors30(unittest.TestCase):
         self.assertTrue(vis.solid_color_active)
 
         vis.toggle_engine()
+        self.assertTrue(vis.is_colors_2_0_active())
+        self.assertTrue(vis.solid_color_active)
+
+        vis.toggle_engine()
         self.assertTrue(vis.is_colors_1_0_active())
         self.assertTrue(vis.solid_color_active)
 
         vis.toggle_engine()
-        self.assertTrue(vis.is_colors_3_0_active())
-        self.assertTrue(vis.solid_color_active)
-
-        vis.set_engine(MODE_COLORS_2_0)
-        self.assertTrue(vis.is_colors_2_0_active())
-        self.assertTrue(vis.solid_color_active)
-
-        vis.set_engine(MODE_COLORS_3_0)
         self.assertTrue(vis.is_colors_3_0_active())
         self.assertTrue(vis.solid_color_active)
 

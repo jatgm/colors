@@ -362,18 +362,18 @@ class VisualizerEngine:
             return True
 
     def toggle_engine(self):
-        """Toggle between active smart engine (colors3.0 or colors2.0) and colors1.0 without affecting light mode."""
+        """Cycle detection engine (colors3.0 -> colors2.0 -> colors1.0 -> colors3.0) without affecting light mode."""
         was_solid = self.solid_color_active
-        if self.is_classic_rapid_active():
-            target_smart = getattr(self, "_preferred_smart_engine", MODE_COLORS_2_0)
-            self.set_engine(target_smart)
+        cur = self.get_active_engine_name()
+        if cur == MODE_COLORS_3_0:
+            self.set_engine(MODE_COLORS_2_0)
             res = True
-        else:
-            self._preferred_smart_engine = self.get_active_engine_name()
-            if self._preferred_smart_engine not in (MODE_COLORS_3_0, MODE_COLORS_2_0):
-                self._preferred_smart_engine = MODE_COLORS_2_0
+        elif cur == MODE_COLORS_2_0:
             self.set_engine(MODE_COLORS_1_0)
             res = False
+        else:
+            self.set_engine(MODE_COLORS_3_0)
+            res = True
         self.solid_color_active = was_solid
         return res
 

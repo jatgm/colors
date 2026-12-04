@@ -179,9 +179,12 @@ class TestStrobe2Features(unittest.TestCase):
         self.assertTrue(consumed)
         self.assertFalse(vis.is_mode_2_0_active())
 
-        # Click again to toggle back ON
+        # Click again -> cycles through colors3.0 -> back to colors2.0
         consumed2 = hud.handle_mouse_down(click_pos, audio, vis, None, None, lambda: None)
         self.assertTrue(consumed2)
+        self.assertTrue(vis.is_colors_3_0_active())
+        consumed3 = hud.handle_mouse_down(click_pos, audio, vis, None, None, lambda: None)
+        self.assertTrue(consumed3)
         self.assertTrue(vis.is_mode_2_0_active())
 
     def test_high_resolution_waveform_generation_and_dual_channel(self):

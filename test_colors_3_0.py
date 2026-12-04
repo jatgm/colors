@@ -139,6 +139,13 @@ class TestEngine3Colors30(unittest.TestCase):
                 drops_seen += 1
         self.assertLessEqual(drops_seen, 1)
 
+        # 3. Heavy sustained sub-bass continues strobing across beat intervals
+        sub_sustain = (np.sin(2 * np.pi * 55.0 * t) * 0.85).astype(np.float32)
+        bd.last_kick_time = time.time() - 0.5
+        sustain_res = bd.process_audio(sub_sustain)
+        self.assertTrue(sustain_res["is_kick"])
+        self.assertTrue(sustain_res["is_808"])
+
     def test_api_bpm_lock_and_autocorr_fallback(self):
         bd = BeatDetector(sample_rate=SAMPLE_RATE, chunk_size=CHUNK_SIZE)
         bd.set_engine_mode("colors3.0")

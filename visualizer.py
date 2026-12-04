@@ -1106,13 +1106,16 @@ class VisualizerEngine:
             else:
                 eff_intensity = ambient_floor * amb_scale
         elif self.mode == MODE_COLORS_3_0:
-            # colors3.0 Beat-Lock & Drop Impact: deep black pockets between true drum hits/drops for max punch
+            # colors3.0 Beat-Lock & Drop Impact: dark headroom between hits, with rhythmic sustain pulse on heavy bass
             if burst_chopped_off and not self.safe_mode:
                 eff_intensity = 0.0
             else:
                 drum_strike = max(chopped_intensity, self.snare_intensity * 0.90, self.drop_intensity)
+                sub_sustain = float(audio_state.get("sub_bass_level", 0.0) or 0.0)
                 if drum_strike > 0.02:
                     eff_intensity = min(1.0, drum_strike * 1.35)
+                elif sub_sustain > 0.48:
+                    eff_intensity = min(0.45, (sub_sustain - 0.40) * 0.75)
                 else:
                     eff_intensity = ambient_floor * (0.06 if self.is_chorus_active else 0.03)
         elif self.mode == MODE_HARD_STROBE:

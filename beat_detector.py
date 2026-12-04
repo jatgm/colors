@@ -575,7 +575,6 @@ class BeatDetector:
                 if (
                     kick_flux > dynamic_thresh
                     and curr_kick > gate
-                    and curr_kick > max(gate, k_e_med * 1.22)
                     and ((now - self.last_kick_time >= k_cd) or double_kick_ok)
                     and is_attack_transient
                 ):
@@ -616,6 +615,18 @@ class BeatDetector:
                 is_kick_beat = True
                 kick_strength = max(kick_strength, min(1.0, max(0.65, float(curr_sub_bass * 1.8))))
                 self.last_808_time = now
+
+        # Sustained Heavy Bass Strobe (colors3.0): keep rhythmic strobing active during long 808s & heavy basslines
+        if is_c3_active and not is_kick_beat:
+            sustain_cd = max(0.16, min(0.32, beat_period * 0.50)) if eff_bpm > 45.0 else 0.22
+            heavy_bass_sustain = (
+                (curr_sub_bass > 0.11 and curr_sub_bass > curr_mid * 0.85)
+                or (curr_bass > 0.16 and curr_bass > curr_mid * 0.95)
+            )
+            if heavy_bass_sustain and (now - self.last_kick_time >= sustain_cd):
+                is_808 = (curr_sub_bass > 0.11)
+                is_kick_beat = True
+                kick_strength = max(0.70, min(1.0, float(max(curr_sub_bass * 2.2, curr_bass * 1.8))))
 
         if is_kick_beat:
             self.last_kick_time = now

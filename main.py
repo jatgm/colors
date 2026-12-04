@@ -82,27 +82,6 @@ class ColorsApp:
 
         if initial_mon:
             self.hud.set_active_monitor(initial_mon)
-        self.hud.show_sync_modal = False
-
-    def open_popout_console(self):
-        """Launch standalone pop-out telemetry window and clear docked HUD overlay."""
-        self.hud.show_console = False
-        self.hud.console_popped_out = True
-        self.console_popout.open()
-
-    def toggle_popout_console(self):
-        """Toggle standalone pop-out telemetry console window."""
-        if self.console_popout.is_open():
-            self.console_popout.close(trigger_dock=True)
-        else:
-            self.open_popout_console()
-
-    def _dock_popout_console(self):
-        self.hud.console_popped_out = False
-        self.hud.show_console = True
-
-    def _close_popout_console(self):
-        self.hud.console_popped_out = False
 
         self.clock = pygame.time.Clock()
         self.running = True
@@ -129,6 +108,26 @@ class ColorsApp:
             "preamp_gain": 1.8,
         }
         self.client_last_sync_time = 0.0
+
+    def open_popout_console(self):
+        """Launch standalone pop-out telemetry window and clear docked HUD overlay."""
+        self.hud.show_console = False
+        self.hud.console_popped_out = True
+        self.console_popout.open()
+
+    def toggle_popout_console(self):
+        """Toggle standalone pop-out telemetry console window."""
+        if self.console_popout.is_open():
+            self.console_popout.close(trigger_dock=True)
+        else:
+            self.open_popout_console()
+
+    def _dock_popout_console(self):
+        self.hud.console_popped_out = False
+        self.hud.show_console = True
+
+    def _close_popout_console(self):
+        self.hud.console_popped_out = False
 
     def on_display_mode_change(self):
         self.screen, self.screen_w, self.screen_h, self.is_dual = self.display_mgr.apply_current_mode()

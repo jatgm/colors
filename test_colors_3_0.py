@@ -53,12 +53,24 @@ class TestEngine3Colors30(unittest.TestCase):
         from main import BeatStrobeApp
 
         # BeatStrobeApp defaults to Engine 3 (colors3.0) + Album Cover Art visual mode
+        import threading
         app = BeatStrobeApp()
         try:
             self.assertEqual(app.visualizer.get_active_engine_name(), MODE_COLORS_3_0)
             self.assertTrue(app.visualizer.is_colors_3_0_active())
             self.assertEqual(app.audio_mgr.detector.engine_mode, MODE_COLORS_3_0)
+            self.assertTrue(app.running)
+            self.assertIsNotNone(app.clock)
+            self.assertIsInstance(app.client_audio_state, dict)
+
+            def _stop_soon():
+                time.sleep(0.18)
+                app.running = False
+
+            threading.Thread(target=_stop_soon, daemon=True).start()
+            app.run()
         finally:
+            app.console_popout.close()
             app.media_mgr.stop()
             app.lenovo_mgr.stop()
             app.happylighting_mgr.stop()

@@ -16,22 +16,29 @@ The application includes multi-computer synchronization over Bluetooth and local
 
 ---
 
-## Detection Engines: colors2.0 vs colors1.0
+## Detection Engines: colors3.0 vs colors2.0 vs colors1.0
 
-colors provides two distinct, switchable audio detection architectures:
+colors provides three switchable audio detection architectures (click the header engine badge or bottom `ENG:` button to cycle `colors3.0 -> colors2.0 -> colors1.0 -> colors3.0`):
 
-### 1. colors2.0 (Smart Rhythm Engine)
+### 1. colors3.0 (Beat-Lock & Drop Impact Engine - Default)
+- **Async Track BPM API Oracle + Autocorrelation Fallback**: Automatically queries MusicBrainz/AcousticBrainz and Deezer public APIs (zero API keys required) when tracks change to lock the tempo grid immediately (shown with an `[API]` indicator), falling back to an onset autocorrelation tracker when offline or unindexed.
+- **Less Random Flashing, Clearer Drum Hits**: Isolates punchy kick drum transients (`35-135 Hz`) and crisp snare/clap cracks over tight beat-locked cooldowns without firing noisy hi-hat or mid-band flicker, resting in dark headroom between hits so real transients pop unmistakably.
+- **Beat-Locked Sustained Bass Strobe**: Preserves rhythmic strobing on heavy sustained 808s and deep basslines locked to the song's half-beat grid while still gating out low/mid background wobble.
+- **Unmistakable Structural Drops**: Single-edge macro energy surge detector (`3.5s` refractory lock) fires exclusively on real drops with blinding white/color blasts, 3-pulse stadium drop bursts, full shockwave, screen impact shake, and extended peripheral hold.
+- **Instant Access**: Active by default on startup; select anytime by pressing **`6`**, choosing `colors3.0` from the `MODE` dropdown, clicking the engine button, or right-clicking the engine badge.
+
+### 2. colors2.0 (Smart Rhythm Engine)
 - **Phase-Locked Loop (PLL) Tempo Grid**: Internal rhythm oscillator locks phase and frequency to the musical tempo grid (quarter notes, eighths, sixteenths), predicting exactly when downbeats land.
 - **Bayesian Prior Expectation**: When an audio burst arrives on-grid, threshold sensitivity is boosted, rewarding rhythmic consistency and suppressing off-beat background chatter or noise.
 - **808 Attack Transient vs Sustain Tail Isolation**: Isolates the sharp initial attack strike of an 808 sub-bass hit and suppresses false re-triggering during the prolonged decaying rumble tail.
 - **Snare and Clap Backbeat Prior**: Dedicated frequency detection for snares (200-500 Hz) and claps (1000-3000 Hz) aligning with backbeats (beats 2 and 4), producing high-contrast secondary accent flashes.
 - **Decoupled from Light Mode**: Switching engines preserves active solid ambient lighting mode without disruption.
-- **Prominent Header Badge**: Prominently displayed in the HUD header as `[ colors2.0 ]`. Clicking the badge or pressing **`2`** or **`W`** toggles engines.
+- **Prominent Header Badge**: Displayed in the HUD header as `[ colors2.0 ]`. Cycle to it with the engine button or press **`2`** or **`W`**.
 
-### 2. colors1.0 (Classic Rapid Strobe Engine)
+### 3. colors1.0 (Classic Rapid Strobe Engine)
 - **100% Unconstrained Raw Strobe**: Preserves the ultra-rapid, instantaneous peak detection mode.
 - **Instant Micro-Transient Reaction**: Fires immediate flashes on any raw amplitude peak exceeding threshold without tempo locking or prior quantization.
-- **Prominent Header Badge**: Prominently displayed in the HUD header as `[ colors1.0 ]`. Clicking the badge or pressing **`3`** or **`E`** engages colors1.0.
+- **Prominent Header Badge**: Displayed in the HUD header as `[ colors1.0 ]`. Cycle to it with the engine button or press **`3`** or **`E`**.
 
 ---
 
@@ -64,11 +71,10 @@ colors includes a built-in, cyber-studio real-time telemetry console that expose
 
 colors features a redesigned cyber-studio Heads-Up Display (HUD) with interactive dropdown selectors:
 - **Interactive Dropdown Selectors**: Popover menus for Mode, Palette, Audio Source, Style, Dual FX, and Display arrangements.
-- **Prominent Engine Selection**: Header badge clearly distinguishes `[ colors2.0 ]` from `[ colors1.0 ]` with click-to-toggle support.
+- **Prominent Engine Selection**: Header badge clearly distinguishes `[ colors3.0 ]`, `[ colors2.0 ]`, and `[ colors1.0 ]` with 1-click cycling.
 - **Independent Light Mode Indicator**: Ambient solid color lighting displays a separate badge (`[LIGHT: <COLOR>]`) that never hides or collides with engine status.
-- **Streamlined HUD Surface**: Height optimized (~282px) giving full priority to high-impact screen strobe visuals while keeping all essential controls immediately accessible.
-- **Automatic Spotify Detection**: Automatically detects when Spotify is running and isolates pure Spotify audio output from background noise.
-- **Default Album Cover Art Synchronization**: Launches directly in Album Cover Art mode, capturing live track artwork and extracting dominant 5-color palettes in real-time.
+- **Low-Latency Synchronized Pipeline**: Event-driven `256`-sample (~5.8 ms) audio hop analysis, 1 ms Windows high-precision timing (`timeBeginPeriod(1)`), decay-locked peripheral blackout cutoffs matching the monitor's `DECAY` slider, and `pygame.display.flip()` lockstep dispatch.
+- **Default Album Cover Art Synchronization**: Launches directly into active visuals (`colors3.0` + Album Cover Art mode) with zero blocking warning screens, extracting dominant 5-color palettes and BPM metadata in real-time.
 - **Consolidated Control Deck**: Sensitivity, Preamp Gain, and Decay Rate sliders consolidated side-by-side into a single 3-column row with real-time numeric readouts.
 
 ---
@@ -91,7 +97,7 @@ colors features zero-latency direct hardware integration across peripherals and 
 - **Eliminated Timing Jitter & Lag**: Optimized asynchronous BLE streaming loop with queue pre-checks to bypass sleep delays, delivering tight, synchronized room flashes that strike on the exact audio transient.
 
 ### Lenovo Legion Gaming Desktop PC RGB (Hotkey K)
-- **Direct PC Case RGB Sync**: Direct motherboard and case lighting integration synchronized to audio transients and strobe cuts.
+- **Dual HID + WMI Case & Fan Sync**: Drives USB HID fan/accent zones in parallel with Lenovo `root\wmi` (`LENOVO_GAMEZONE_DATA.SetLED`) chassis case zones (`0x01`, `0x02`) so chassis and fan strobes land simultaneously with screen flashes and blackout cuts. Run `run_admin.bat` on Windows for elevated WMI case control.
 
 ---
 
@@ -135,7 +141,7 @@ Run colors across multiple PCs and laptops in the same space to synchronize all 
 colors includes a dedicated static lighting system that transforms displays and peripherals into continuous ambient room lighting:
 - **1-Click Music vs Solid Toggle**: Click `[LIGHT] SOLID` / `[LIGHT] MUSIC` on the HUD or press **`O`** to immediately toggle between static illumination and audio-reactive strobe mode.
 - **Interactive Color Swatches Bar**: 14 hand-crafted vibrant color chips directly on the HUD (Pure Red, Orange Neon, Amber Gold, Electric Yellow, Lime Green, Mint Cyan, Sky Blue, Deep Blue, Violet, Magenta Pink, Hot Pink, Warm White, Pure White).
-- **Decoupled Detection Engine**: Engaging or disengaging light mode does not alter or reset your underlying `colors2.0` or `colors1.0` engine selection.
+- **Decoupled Detection Engine**: Engaging or disengaging light mode does not alter or reset your underlying `colors3.0`, `colors2.0`, or `colors1.0` engine selection.
 - **Continuous Peripheral Illumination**: Peripherals and room LED strips remain steadily lit without flickering, fading, or strobe blackout cuts.
 
 ---
@@ -146,8 +152,9 @@ colors includes a dedicated static lighting system that transforms displays and 
 | :--- | :--- | :--- |
 | **`ESC`** | **Exit / Close Modal** | Closes telemetry console or active modal, or exits the application safely. |
 | **`~`**, **`F12`**, or **`G`** | **Toggle Telemetry Console** | Opens / closes real-time logic and math telemetry HUD console log. |
-| **`2`** or **`W`** | **colors2.0 Engine** | Selects or toggles colors2.0 Smart Rhythm engine (PLL Grid + 808 isolation). |
-| **`3`** or **`E`** | **colors1.0 Engine** | Selects or toggles colors1.0 Classic Rapid strobe engine (unconstrained raw peaks). |
+| **`6`** | **colors3.0 Engine** | Switches directly to colors3.0 Beat-Lock & Drop Impact engine (API BPM + clear hits/drops). |
+| **`2`** or **`W`** | **colors2.0 Engine** | Switches directly to colors2.0 Smart Rhythm engine (PLL Grid + 808 isolation). |
+| **`3`** or **`E`** | **colors1.0 Engine** | Switches directly to colors1.0 Classic Rapid strobe engine (unconstrained raw peaks). |
 | **`5`**, **`O`**, or **`Z`** | **Toggle Solid Color Light** | Toggles between ambient room illumination and music-reactive strobing. |
 | **`1`** or **`Q`** | **Toggle Bass Only Mode** | Toggles pure bass strobe (only reacts to kicks, 808s, and sub-bass). |
 | **`4`** or **`R`** | **Toggle Red Only Mode** | Toggles pure crimson red strobe flashes on all beats. |

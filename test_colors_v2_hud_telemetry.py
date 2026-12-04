@@ -803,3 +803,54 @@ class TestHardwareSynchronization(unittest.TestCase):
             vis.update(0.016, {"is_kick": False, "total_level": 0.5, "raw_peak": 0.5})
 
         self.assertEqual(seen_on, 3, f"Expected all 3 burst pulses on peripherals, saw {seen_on}")
+
+    def test_fleshed_out_engine_brain_console_and_popout_lifecycle(self):
+        """Verify deep engine_brain telemetry, enriched HUD console [POP OUT] button, and PopoutConsoleWindow lifecycle."""
+        import time
+        import numpy as np
+        from beat_detector import BeatDetector
+        from visualizer import VisualizerEngine
+        from hud import HUD
+        from console_window import PopoutConsoleWindow
+        import config
+
+        bd = BeatDetector(sample_rate=config.SAMPLE_RATE, chunk_size=config.CHUNK_SIZE)
+        bd.set_engine_mode(config.MODE_COLORS_3_0)
+        t = np.linspace(0, config.CHUNK_SIZE / config.SAMPLE_RATE, config.CHUNK_SIZE, endpoint=False)
+        res = bd.process_audio((np.sin(2 * np.pi * 659.25 * t) * 0.35).astype(np.float32))
+        brain = res.get("engine_brain", {})
+        for k in ("decision_summary", "drums_active", "drum_quiet_sec", "agc_gain", "melodic_flux", "mel_thresh", "drop_cd_rem"):
+            self.assertIn(k, brain)
+
+        hud = HUD(1280, 720)
+        vis = VisualizerEngine(1280, 720)
+        vis.set_engine(config.MODE_COLORS_3_0)
+        hud.show_console = True
+        pop_calls = []
+        hud.on_console_popout = lambda: pop_calls.append("POPOUT")
+        surf = pygame.Surface((1280, 720))
+        hud.render(surf, None, vis, None, None, res, False)
+        self.assertIsNotNone(hud.console_popout_btn)
+        self.assertIsNotNone(hud.console_close_btn)
+
+        # Clicking POP OUT hides inline console and triggers popout callback
+        consumed = hud.handle_mouse_down(hud.console_popout_btn.center, None, vis, None, None, None)
+        self.assertTrue(consumed)
+        self.assertFalse(hud.show_console)
+        self.assertTrue(hud.console_popped_out)
+        self.assertEqual(pop_calls, ["POPOUT"])
+
+        # PopoutConsoleWindow snapshot builder + safe open/push/dock lifecycle
+        docked = []
+        win = PopoutConsoleWindow(on_dock=lambda: docked.append(True))
+        snap = PopoutConsoleWindow.build_snapshot(res, vis)
+        self.assertEqual(snap["engine_name"], config.MODE_COLORS_3_0)
+        self.assertIn("decision_summary", snap["brain"])
+        win.push_snapshot(snap)
+        win.open()
+        time.sleep(0.15)
+        self.assertTrue(win.is_open())
+        win.push_snapshot(snap)
+        time.sleep(0.08)
+        win.close(trigger_dock=True)
+        self.assertEqual(docked, [True])

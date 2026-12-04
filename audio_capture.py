@@ -345,6 +345,7 @@ class AudioCaptureManager:
             self.latest_state["pitch_confidence"] = 0.0
             self.latest_state["is_chorus"] = False
             self.latest_state["section_energy"] = 0.0
+            self.latest_state["engine_brain"] = {"is_silent": True, "decision_summary": "[SILENCE GATE] Standby"}
 
     def _publish_detector_result(self, result, waveform):
         """Latch beat onset flags and publish the latest analyzed audio telemetry."""
@@ -378,6 +379,18 @@ class AudioCaptureManager:
             self.latest_state["drop_strength"] = result.get("drop_strength", 0.0)
             self.latest_state["melodic_strength"] = result.get("melodic_strength", 0.0)
             self.latest_state["engine_name"] = result.get("engine_name", "colors3.0")
+            self.latest_state["dynamic_thresh"] = result.get("dynamic_thresh", 0.0)
+            self.latest_state["high_thresh"] = result.get("high_thresh", 0.0)
+            self.latest_state["sub_thresh"] = result.get("sub_thresh", 0.0)
+            self.latest_state["bass_flux"] = result.get("bass_flux", 0.0)
+            self.latest_state["high_flux"] = result.get("high_flux", 0.0)
+            self.latest_state["sub_flux"] = result.get("sub_flux", 0.0)
+            self.latest_state["melodic_flux"] = result.get("melodic_flux", 0.0)
+            self.latest_state["mel_thresh"] = result.get("mel_thresh", 0.018)
+            self.latest_state["grid_mult"] = result.get("grid_mult", 1.0)
+            self.latest_state["is_attack_transient"] = result.get("is_attack_transient", True)
+            self.latest_state["telemetry_logs"] = result.get("telemetry_logs", [])
+            self.latest_state["engine_brain"] = result.get("engine_brain", {})
             self.latest_state["raw_waveform"] = waveform
             self.latest_state["raw_peak"] = result.get("raw_peak", 0.0)
             self.latest_state["agc_gain"] = result.get("agc_gain", 1.0)
@@ -390,6 +403,16 @@ class AudioCaptureManager:
             self.latest_state["is_chorus"] = result.get("is_chorus", False)
             self.latest_state["is_buildup"] = result.get("is_buildup", False)
             self.latest_state["is_verse"] = result.get("is_verse", True)
+            self.latest_state["beat_phase"] = result.get("beat_phase", 0.0)
+            self.latest_state["is_downbeat"] = result.get("is_downbeat", False)
+            self.latest_state["is_backbeat"] = result.get("is_backbeat", False)
+            self.latest_state["section_probs"] = result.get("section_probs", {})
+            self.latest_state["chorus_burst_multiplier"] = result.get("chorus_burst_multiplier", 1.0)
+            self.latest_state["harmonic_progression"] = result.get("harmonic_progression", "Tonic Lock [C]")
+            self.latest_state["transient_ratio"] = result.get("transient_ratio", 1.0)
+            self.latest_state["phase_error"] = result.get("phase_error", 0.0)
+            self.latest_state["phase_drift_ms"] = result.get("phase_drift_ms", 0.0)
+            self.latest_state["tempo_stability"] = result.get("tempo_stability", 0.0)
             self.latest_state["section_name"] = result.get("section_name", "VERSE")
             self.latest_state["section_energy"] = result.get("section_energy", 1.0)
 
@@ -552,6 +575,8 @@ class AudioCaptureManager:
                     self.latest_state["is_chorus"] = result.get("is_chorus", False)
                     self.latest_state["is_buildup"] = result.get("is_buildup", False)
                     self.latest_state["is_verse"] = result.get("is_verse", True)
+                    self.latest_state["telemetry_logs"] = result.get("telemetry_logs", [])
+                    self.latest_state["engine_brain"] = result.get("engine_brain", {})
                     self.latest_state["section_name"] = result.get("section_name", "VERSE")
                     self.latest_state["section_energy"] = result.get("section_energy", 1.0)
 

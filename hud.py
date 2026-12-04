@@ -94,9 +94,13 @@ class HUD:
 
         # Real-time logic & math telemetry console
         self.show_console = False
+        self.console_popped_out = False
+        self.on_console_popout = None
+        self.on_console_dock = None
         self.badge_engine = None
         self.btn_console = None
         self.console_close_btn = None
+        self.console_popout_btn = None
         self.console_rect = None
         self.telemetry_history = deque(maxlen=140)
         self.spectrum_peaks = [0.0] * 24
@@ -385,6 +389,11 @@ class HUD:
         if self.show_console and hasattr(self, "console_rect") and self.console_rect and self.console_rect.collidepoint(pos):
             if hasattr(self, "console_close_btn") and self.console_close_btn and self.console_close_btn.collidepoint(pos):
                 self.show_console = False
+            elif hasattr(self, "console_popout_btn") and self.console_popout_btn and self.console_popout_btn.collidepoint(pos):
+                self.show_console = False
+                self.console_popped_out = True
+                if callable(getattr(self, "on_console_popout", None)):
+                    self.on_console_popout()
             return True
 
         if not self.visible or self.alpha < 30:
@@ -458,7 +467,10 @@ class HUD:
                 visualizer.toggle_engine()
             return True
         elif hasattr(self, "btn_console") and self.btn_console and self.btn_console.collidepoint(pos):
-            self.toggle_console()
+            if getattr(self, "console_popped_out", False) and callable(getattr(self, "on_console_dock", None)):
+                self.on_console_dock()
+            else:
+                self.toggle_console()
             return True
 
         # -----------------------------------------------------------------
@@ -676,9 +688,10 @@ class HUD:
         else:
             accent_col = (0, 240, 255)
 
-        # Draw Frame & Corner Brackets (clamped within rect bounds)
+        # Draw Frame, subtle top glass bevel glint, & Corner Brackets
         frame_col = (*accent_col, min(140, alpha_int))
         pygame.draw.rect(hud_surf, frame_col, panel, width=1, border_radius=6)
+        pygame.draw.line(hud_surf, (*accent_col, min(90, alpha_int)), (panel.x + 16, panel.y + 1), (panel.right - 16, panel.y + 1))
         self._draw_tech_corner_brackets(hud_surf, panel, (*accent_col, min(220, alpha_int)), bracket_len=10, width=2)
 
         # Top Header Divider Bar
@@ -744,12 +757,18 @@ class HUD:
             cur_hdr_x = sp_rect.right + 8
 
         # Real-Time Telemetry & Math Console Toggle Button
-        if panel.width >= 1120:
-            con_text = "CONSOLE LOG [~]" if not self.show_console else "CONSOLE [ON]"
+        if getattr(self, "console_popped_out", False):
+            con_text = "CONSOLE [EXT]"
+            con_fg = (0, 240, 255)
+            con_bg = (12, 42, 58)
+        elif self.show_console:
+            con_text = "CONSOLE [ON]"
+            con_fg = (0, 255, 180)
+            con_bg = (10, 48, 36)
         else:
-            con_text = "CONSOLE [~]" if not self.show_console else "CONSOLE [ON]"
-        con_fg = (0, 255, 180) if self.show_console else (140, 180, 210)
-        con_bg = (10, 48, 36) if self.show_console else (16, 24, 36)
+            con_text = "CONSOLE LOG [~]" if panel.width >= 1120 else "CONSOLE [~]"
+            con_fg = (140, 180, 210)
+            con_bg = (16, 24, 36)
         con_tw = self.font_tiny.size(con_text)[0] + 14
         self.btn_console = pygame.Rect(cur_hdr_x, pill_y, con_tw, pill_h)
         pygame.draw.rect(hud_surf, (*con_bg, alpha_int), self.btn_console, border_radius=3)
@@ -1380,9 +1399,9 @@ class HUD:
         self._render_button(hud_surf, self.btn_sync, sync_label, sync_bg, sync_border, alpha_int)
 
         # 7. Minimal Clean Footer Navigation Strip
-        hints = "ESC Exit/Close   ~ / Shift+C Console   6 colors3.0   2 colors2.0   3 colors1.0   X Overdrive   A Album   O Light   P Palette   TAB Hide"
+        hints = "ESC Exit/Close   ~ / Shift+C Console   Shift+P PopOut   6 c3.0   2 c2.0   3 c1.0   X Overdrive   A Album   O Light   TAB Hide"
         if panel.width < 1020:
-            hints = "ESC Exit  ~ Console  6 c3.0  2 c2.0  3 c1.0  X Ovr  A Art  O Light  TAB Hide"
+            hints = "ESC Exit  ~ Console  Shift+P PopOut  6 c3.0  2 c2.0  3 c1.0  X Ovr  A Art  TAB Hide"
         hint_surf = self.font_tiny.render(hints, True, (120, 138, 165))
         hud_surf.blit(hint_surf, (panel.x + (panel.width - hint_surf.get_width()) // 2, panel.bottom - 22))
 
@@ -1654,9 +1673,13 @@ class HUD:
         pygame.draw.circle(surf, (255, 255, 255, alpha), (tx, ty), 2)
 
     def _render_button(self, surf, rect, text, bg_col, border_col, alpha, has_pip=False, pip_active=False, pip_col=None):
-        """Render sleek sci-fi button with angular styling and non-overlapping glowing status indicator pip."""
-        pygame.draw.rect(surf, (*bg_col, alpha), rect, border_radius=3)
-        pygame.draw.rect(surf, (*border_col, alpha), rect, width=1, border_radius=3)
+        """Render sleek sci-fi button with angular styling, hover feedback, and status indicator pip."""
+        is_hov = bool(getattr(self, "mouse_hover_pos", None) and rect.collidepoint(self.mouse_hover_pos))
+        use_bg = (min(255, bg_col[0] + 12), min(255, bg_col[1] + 14), min(255, bg_col[2] + 18)) if is_hov else bg_col
+        use_bdr = (min(255, border_col[0] + 35), min(255, border_col[1] + 35), min(255, border_col[2] + 35)) if is_hov else border_col
+        pygame.draw.rect(surf, (*use_bg, alpha), rect, border_radius=3)
+        pygame.draw.line(surf, (255, 255, 255, min(32 if is_hov else 18, alpha)), (rect.x + 3, rect.y + 1), (rect.right - 4, rect.y + 1))
+        pygame.draw.rect(surf, (*use_bdr, alpha), rect, width=1, border_radius=3)
 
         pip_margin = 0
         if has_pip:
@@ -1841,6 +1864,8 @@ class HUD:
         h_thresh = float(audio_state.get("high_thresh", 0.0) or 0.0)
         s_flux = float(audio_state.get("sub_flux", 0.0) or 0.0)
         s_thresh = float(audio_state.get("sub_thresh", 0.0) or 0.0)
+        mel_flux = float(audio_state.get("melodic_flux", 0.0) or 0.0)
+        mel_thresh = float(audio_state.get("mel_thresh", 0.018) or 0.018)
 
         # Transients & PLL
         grid_mult = float(audio_state.get("grid_mult", 1.0) or 1.0)
@@ -1858,6 +1883,7 @@ class HUD:
         is_808 = bool(audio_state.get("is_808", False)) or ("[808 SUB]" in last_log)
         is_hihat = bool(audio_state.get("is_hihat", False)) or ("[HIHAT]" in last_log)
         is_drop = bool(audio_state.get("is_drop", False)) or ("[DROP]" in last_log)
+        is_melodic = bool(audio_state.get("is_melodic", False)) or ("[MELODIC]" in last_log)
 
         # Visualizer Strobe State
         strobe_alpha = 0.0
@@ -1901,6 +1927,8 @@ class HUD:
             "h_thresh": h_thresh,
             "s_flux": s_flux,
             "s_thresh": s_thresh,
+            "mel_flux": mel_flux,
+            "mel_thresh": mel_thresh,
             "grid_mult": grid_mult,
             "beat_phase": beat_phase,
             "is_attack": is_attack,
@@ -1911,6 +1939,7 @@ class HUD:
             "is_808": is_808,
             "is_hihat": is_hihat,
             "is_drop": is_drop,
+            "is_melodic": is_melodic,
             "strobe_alpha": min(1.0, max(0.0, strobe_alpha)),
             "strobe_color": strobe_color,
         })
@@ -2045,6 +2074,15 @@ class HUD:
             if len(pts_flux) >= 2:
                 pygame.draw.lines(c_surf, (0, 255, 160), False, pts_flux, 2)
 
+            # 4. Melodic Mid+High Instrument Flux Curve (Mint-Cyan)
+            pts_mel = []
+            for i, itm in enumerate(self.telemetry_history):
+                xi = get_item_x(i)
+                yi = up_base_y - int(min(1.2, itm.get("mel_flux", 0.0) * 2.2) * up_plot_h)
+                pts_mel.append((xi, yi))
+            if len(pts_mel) >= 2:
+                pygame.draw.lines(c_surf, (90, 235, 255), False, pts_mel, 1)
+
         # Detonation Conversion Track
         pygame.draw.rect(c_surf, (10, 15, 24, 230), det_rect, border_radius=2)
         pygame.draw.rect(c_surf, (24, 38, 56, 160), det_rect, width=1, border_radius=2)
@@ -2063,6 +2101,8 @@ class HUD:
                     badge_info = ("808", (185, 75, 245), (255, 255, 255), (210, 100, 255, 150))
                 elif itm.get("is_snare"):
                     badge_info = ("SNARE", (245, 205, 45), (22, 18, 5), (255, 230, 60, 150))
+                elif itm.get("is_melodic"):
+                    badge_info = ("NOTE", (40, 235, 185), (6, 22, 18), (40, 235, 185, 130))
                 elif itm.get("is_hihat"):
                     badge_info = ("HAT", (45, 185, 235), (10, 20, 25), None)
 
@@ -2301,7 +2341,7 @@ class HUD:
         eng_x = live_dot.right + 5 + live_txt.get_width() + 10
         c_surf.blit(eng_s, (eng_x, (hdr_h - eng_s.get_height()) // 2))
 
-        # Close button [X]
+        # Close button [X] and Pop-Out button [POP OUT]
         self.console_close_btn = pygame.Rect(self.console_rect.right - 28, self.console_rect.y + 7, 22, 20)
         close_local = pygame.Rect(c_w - 28, 7, 22, 20)
         pygame.draw.rect(c_surf, (35, 18, 24, 200), close_local, border_radius=3)
@@ -2309,20 +2349,62 @@ class HUD:
         x_surf = self.font_tiny.render("X", True, (255, 100, 100))
         c_surf.blit(x_surf, (close_local.x + (close_local.width - x_surf.get_width()) // 2, close_local.y + (close_local.height - x_surf.get_height()) // 2))
 
-        # Hardware & Section telemetry (strictly anchored left of Close [X] button)
+        pop_w = 68
+        pop_local = pygame.Rect(close_local.x - pop_w - 6, 7, pop_w, 20)
+        self.console_popout_btn = pygame.Rect(self.console_rect.x + pop_local.x, self.console_rect.y + pop_local.y, pop_w, 20)
+        pygame.draw.rect(c_surf, (12, 42, 38, 220), pop_local, border_radius=3)
+        pygame.draw.rect(c_surf, (*accent_col, 200), pop_local, width=1, border_radius=3)
+        pop_s = self.font_tiny.render("POP OUT", True, accent_col)
+        c_surf.blit(pop_s, (pop_local.x + (pop_w - pop_s.get_width()) // 2, pop_local.y + (20 - pop_s.get_height()) // 2))
+
+        # Hardware & Section telemetry (strictly anchored left of [POP OUT] button)
         bpm = audio_state.get("bpm", 0.0)
         bpm_conf = audio_state.get("bpm_confidence", 0.0)
         sec_name = audio_state.get("section_name", audio_state.get("section", "VERSE"))
         stat_str = f"BPM: {bpm:.1f} ({int(bpm_conf*100)}% conf) | SEC: {sec_name}"
         stat_s = self.font_tiny.render(stat_str, True, (130, 160, 195))
-        stat_x = close_local.x - 12 - stat_s.get_width()
+        stat_x = pop_local.x - 12 - stat_s.get_width()
         if stat_x > eng_x + eng_s.get_width() + 10:
             c_surf.blit(stat_s, (stat_x, (hdr_h - stat_s.get_height()) // 2))
 
+        # 1.5 Live Engine Thought & Pipeline Gate Strip (shows what engine is thinking right now)
+        brain = audio_state.get("engine_brain", {}) or {}
+        thought_h = 24
+        thought_y = hdr_h + 4
+        thought_rect = pygame.Rect(12, thought_y, c_w - 24, thought_h)
+        pygame.draw.rect(c_surf, (10, 16, 26, 235), thought_rect, border_radius=4)
+        pygame.draw.rect(c_surf, (*accent_col, 95), thought_rect, width=1, border_radius=4)
+
+        d_act = bool(brain.get("drums_active", False))
+        dq_s = float(brain.get("drum_quiet_sec", 99.9))
+        d_cd = float(brain.get("drop_cd_rem", 0.0))
+        gate_pills = [
+            (f"PRIO:{'DRUMS' if d_act else 'MELODIC'}({dq_s:.1f}s)", (80, 220, 255) if d_act else (56, 255, 190)),
+            (f"DROP:{f'CD {d_cd:.1f}s' if d_cd > 0.05 else 'ARMED'}", (255, 185, 60) if d_cd > 0.05 else (255, 85, 110)),
+            (f"AGC:{float(brain.get('agc_gain', 1.0)):.1f}x", (180, 210, 240)),
+        ]
+        gx_r = thought_rect.right - 6
+        for g_txt, g_col in reversed(gate_pills):
+            gw = self.font_tiny.size(g_txt)[0] + 10
+            gx_r -= gw
+            if gx_r < thought_rect.x + 260:
+                break
+            g_r = pygame.Rect(gx_r, thought_y + 3, gw, thought_h - 6)
+            pygame.draw.rect(c_surf, (16, 24, 38, 220), g_r, border_radius=3)
+            pygame.draw.rect(c_surf, (*g_col, 150), g_r, width=1, border_radius=3)
+            gs = self.font_tiny.render(g_txt, True, g_col)
+            c_surf.blit(gs, (g_r.x + 5, g_r.y + (g_r.height - gs.get_height()) // 2))
+            gx_r -= 5
+
+        thought_str = str(brain.get("decision_summary", "Standby / listening to live stream"))
+        c_surf.set_clip(pygame.Rect(thought_rect.x + 6, thought_y, max(60, gx_r - thought_rect.x - 10), thought_h))
+        c_surf.blit(self.font_tiny.render(f"BRAIN: {thought_str}", True, accent_col), (thought_rect.x + 8, thought_y + 5))
+        c_surf.set_clip(None)
+
         # 2. Large Visualizer Deck: Transients, Spectrum & Detonation Scope
         math_h = 88
-        vis_deck_h = max(120, min(190, c_h - hdr_h - 4 - math_h - 90))
-        vis_rect = pygame.Rect(12, hdr_h + 4, c_w - 24, vis_deck_h)
+        vis_deck_h = max(110, min(176, c_h - thought_rect.bottom - 4 - math_h - 88))
+        vis_rect = pygame.Rect(12, thought_rect.bottom + 4, c_w - 24, vis_deck_h)
         self._render_console_visualizer(c_surf, audio_state, visualizer, vis_rect, accent_col)
 
         # 3. 4 Full Telemetry Brain Cards
@@ -2420,10 +2502,15 @@ class HUD:
         h_ratio = (h_flux / max(1e-4, h_thresh)) if h_thresh > 0 else 0.0
         s_ratio = (s_flux / max(1e-4, s_thresh)) if s_thresh > 0 else 0.0
 
+        mel_flux = float(audio_state.get("melodic_flux", brain.get("melodic_flux", 0.0)) or 0.0)
+        mel_th = float(audio_state.get("mel_thresh", brain.get("mel_thresh", 0.018)) or 0.018)
+        mel_trig = bool(audio_state.get("is_melodic", False))
+        hat_status = "GATED(c3)" if is_c3 else ("PASS" if h_trig else "GATE")
+
         c_surf.blit(self.font_tiny.render(f"Kick: {b_flux:.2f} / th {b_thresh:.2f} ({b_ratio:.1f}x) {'[TRIG]' if b_trig else ''}", True, (0, 255, 140) if b_trig else (150, 175, 200)), (card_4.x + 6, card_4.y + 19))
-        c_surf.blit(self.font_tiny.render(f"808 Sub: {s_flux:.2f} / th {s_thresh:.2f} ({s_ratio:.1f}x) {'[TRIG]' if s_trig else ''}", True, (210, 120, 255) if s_trig else (150, 175, 200)), (card_4.x + 6, card_4.y + 35))
-        c_surf.blit(self.font_tiny.render(f"808 Env: {'ATTACK IMPACT' if is_attack else 'TAIL GATED'} ({t_ratio:.2f}x)", True, (0, 240, 255) if is_attack else (255, 130, 80)), (card_4.x + 6, card_4.y + 51))
-        c_surf.blit(self.font_tiny.render(f"Snare: {h_flux:.2f} / th {h_thresh:.2f} | Hat: {'PASS' if h_trig else 'GATE'}", True, (255, 220, 50) if h_trig else (130, 155, 180)), (card_4.x + 6, card_4.y + 67))
+        c_surf.blit(self.font_tiny.render(f"808 Sub: {s_flux:.2f} / th {s_thresh:.2f} ({s_ratio:.1f}x) | Env: {'ATK' if is_attack else 'GATE'}", True, (210, 120, 255) if s_trig else (150, 175, 200)), (card_4.x + 6, card_4.y + 35))
+        c_surf.blit(self.font_tiny.render(f"Melodic: {mel_flux:.2f} / th {mel_th:.2f} {'[NOTE]' if mel_trig else f'({dq_s:.1f}s)'}", True, (56, 255, 190) if (mel_trig or not d_act) else (130, 155, 180)), (card_4.x + 6, card_4.y + 51))
+        c_surf.blit(self.font_tiny.render(f"Snare: {h_flux:.2f} / th {h_thresh:.2f} | Hat: {hat_status}", True, (255, 220, 50) if h_trig else (130, 155, 180)), (card_4.x + 6, card_4.y + 67))
         c_surf.set_clip(None)
 
         # 3.5 Peripheral & Mouse Hardware Telemetry Status Strip
@@ -2565,6 +2652,8 @@ class HUD:
                     txt_col = (80, 255, 150)
                 elif "[SNARE]" in log_entry:
                     txt_col = (255, 230, 60)
+                elif "[MELODIC]" in log_entry:
+                    txt_col = (56, 255, 190)
                 elif "[HIHAT]" in log_entry:
                     txt_col = (130, 220, 255)
                 elif "[DROP]" in log_entry:

@@ -34,6 +34,7 @@ from razer_chroma import RazerChromaManager
 from happylighting import HappyLightingManager
 from lenovo_legion import LenovoLegionManager
 from media_sync import MediaArtManager
+from console_window import PopoutConsoleWindow
 
 
 class ColorsApp:
@@ -59,6 +60,13 @@ class ColorsApp:
         self.media_mgr = MediaArtManager()
         self.last_media_update_count = -1
         self.last_spotify_check = 0.0
+        self.last_popout_push = 0.0
+        self.console_popout = PopoutConsoleWindow(
+            on_dock=self._dock_popout_console,
+            on_close=self._close_popout_console,
+        )
+        self.hud.on_console_popout = self.open_popout_console
+        self.hud.on_console_dock = lambda: self.console_popout.close(trigger_dock=True)
 
         # Default to Album Cover Art Strobe Mode & Engine 3 (colors3.0 Beat-Lock & Drop Impact)
         self.visualizer.set_mode(MODE_ALBUM_ART)
@@ -74,6 +82,27 @@ class ColorsApp:
 
         if initial_mon:
             self.hud.set_active_monitor(initial_mon)
+        self.hud.show_sync_modal = False
+
+    def open_popout_console(self):
+        """Launch standalone pop-out telemetry window and clear docked HUD overlay."""
+        self.hud.show_console = False
+        self.hud.console_popped_out = True
+        self.console_popout.open()
+
+    def toggle_popout_console(self):
+        """Toggle standalone pop-out telemetry console window."""
+        if self.console_popout.is_open():
+            self.console_popout.close(trigger_dock=True)
+        else:
+            self.open_popout_console()
+
+    def _dock_popout_console(self):
+        self.hud.console_popped_out = False
+        self.hud.show_console = True
+
+    def _close_popout_console(self):
+        self.hud.console_popped_out = False
 
         self.clock = pygame.time.Clock()
         self.running = True
@@ -175,7 +204,12 @@ class ColorsApp:
                                 self.running = False
                         elif event.key in (pygame.K_BACKQUOTE, pygame.K_F12, pygame.K_g) or (event.key == pygame.K_c and (event.mod & (pygame.KMOD_CTRL | pygame.KMOD_ALT | pygame.KMOD_SHIFT))):
                             # Toggle Real-Time Logic & Math Telemetry Console (~ / Shift+C / Ctrl+C / F12 / G)
-                            self.hud.toggle_console()
+                            if self.console_popout.is_open():
+                                self.console_popout.close(trigger_dock=True)
+                            else:
+                                self.hud.toggle_console()
+                        elif event.key == pygame.K_p and (event.mod & pygame.KMOD_SHIFT):
+                            self.toggle_popout_console()
                         elif event.key == pygame.K_x:
                             # Toggle Crazy Overdrive Mode!
                             self.visualizer.toggle_overdrive()
@@ -453,6 +487,24 @@ class ColorsApp:
                     self.media_mgr,
                 )
 
+                # 4b. Stream deep telemetry to popped-out console window (~25 Hz) if detached
+                pop_open = self.console_popout.is_open()
+                self.hud.console_popped_out = pop_open
+                if pop_open and (now_perf - self.last_popout_push >= 0.040):
+                    self.last_popout_push = now_perf
+                    snap = PopoutConsoleWindow.build_snapshot(
+                        audio_state=audio_state,
+                        visualizer=self.visualizer,
+                        audio_mgr=self.audio_mgr,
+                        razer_mgr=self.razer_mgr,
+                        lenovo_mgr=self.lenovo_mgr,
+                        happylighting_mgr=self.happylighting_mgr,
+                        sync_mgr=self.sync_mgr,
+                        media_mgr=self.media_mgr,
+                        chroma_logs=getattr(self.hud, "chroma_logs", None),
+                    )
+                    self.console_popout.push_snapshot(snap)
+
                 # 5. Razer Chroma, HappyLighting & Lenovo Legion Hardware Sync (fired right at display swap)
                 col_left, col_right, is_strobe = self.visualizer.get_peripheral_colors()
                 self.razer_mgr.set_colors(
@@ -490,6 +542,7 @@ class ColorsApp:
                 self.clock.tick(getattr(self, "fps_cap", FPS_CAP))
 
         finally:
+            self.console_popout.close()
             self.media_mgr.stop()
             self.lenovo_mgr.stop()
             self.happylighting_mgr.stop()

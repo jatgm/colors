@@ -397,7 +397,27 @@ class BeatDetector:
                 "sub_flux": 0.0,
                 "grid_mult": 1.0,
                 "is_attack_transient": True,
+                "melodic_flux": 0.0,
+                "mel_thresh": 0.018,
                 "engine_name": eng_out,
+                "engine_brain": {
+                    "is_silent": True,
+                    "raw_rms": float(raw_rms),
+                    "raw_peak": float(raw_peak),
+                    "rolling_peak": float(self.rolling_peak),
+                    "agc_gain": float(self.current_agc_gain),
+                    "user_gain": float(self.user_gain),
+                    "user_sensitivity": float(self.user_sensitivity),
+                    "drums_active": False,
+                    "drum_quiet_sec": 99.9,
+                    "eff_bpm": float(self.api_bpm if self.api_bpm >= 45.0 else self.estimated_bpm),
+                    "api_bpm": float(self.api_bpm),
+                    "bpm_source": str(self.bpm_source),
+                    "beat_phase": 0.0,
+                    "grid_mult": 1.0,
+                    "hihat_gated_c3": (eng_out == "colors3.0"),
+                    "decision_summary": "[SILENCE GATE] Input below RMS floor -> black standby",
+                },
             }
 
         # 2. Dynamic Automatic Gain Control (AGC)
@@ -784,6 +804,7 @@ class BeatDetector:
             or is_drop
             or ((now - self.last_drum_time) < 1.35)
         )
+        mel_thresh = 0.018
         if is_c3_active and not drums_active and len(self.melodic_flux_history) >= 4:
             mel_med = float(np.median(self.melodic_flux_history))
             mel_mean = float(np.mean(self.melodic_flux_history))
@@ -805,6 +826,83 @@ class BeatDetector:
                     self._last_melodic_log = now
                     note_lbl = self.note_names[self.dominant_pitch_idx] if self.dominant_pitch_idx < len(self.note_names) else "?"
                     self._log_event(f"[MELODIC] no drums -> {note_lbl} onset {melodic_flux:.3f} > thresh {mel_thresh:.3f}")
+
+        # Build structured engine thought / decision telemetry snapshot
+        drum_quiet_sec = (now - self.last_drum_time) if self.last_drum_time > 0.0 else 99.9
+        kick_cd_rem = max(0.0, (k_cd if 'k_cd' in locals() else 0.22) - (now - self.last_kick_time))
+        snare_cd_rem = max(0.0, (s_cd if 's_cd' in locals() else 0.22) - (now - self.last_snare_time))
+        drop_cd_rem = max(0.0, 3.5 - (now - self.last_drop_time)) if self.last_drop_time > 0.0 else 0.0
+        note_lbl = self.note_names[self.dominant_pitch_idx] if self.dominant_pitch_idx < len(self.note_names) else "?"
+
+        if is_drop:
+            decision_summary = f"[DROP IMPACT] Surge {curr_total:.2f} > baseline -> 3-pulse burst + extended hold"
+        elif is_808 and not (sub_flux > sub_thresh):
+            decision_summary = f"[808 SUSTAIN] Deep sub {curr_sub_bass:.2f} > 0.22 (sub > 1.35x mid) -> heavy pulse"
+        elif is_808:
+            decision_summary = f"[808 ATTACK] sub_flux {sub_flux:.3f} > th {sub_thresh:.3f} ({(sub_flux/max(1e-4,sub_thresh)):.2f}x) -> punch"
+        elif is_kick_beat:
+            decision_summary = f"[KICK TRIG] punch {kick_flux:.3f} > th {dynamic_thresh:.3f} (PLL phi={self.beat_phase:.2f}) -> strobe"
+        elif is_snare_beat:
+            decision_summary = f"[SNARE CRACK] high {high_flux:.3f} > th {high_thresh:.3f} -> secondary accent"
+        elif is_melodic_beat:
+            decision_summary = f"[MELODIC NOTE] Drums idle {drum_quiet_sec:.1f}s -> {note_lbl} flux {melodic_flux:.3f} > {mel_thresh:.3f}"
+        elif not is_attack_transient and curr_sub_bass > sub_gate:
+            decision_summary = f"[808 TAIL GATED] Sustain {curr_sub_bass:.2f} blocked (<1.35x attack) -> black cut"
+        elif is_c3_active and is_hihat_beat:
+            decision_summary = f"[HIHAT GATED] c3.0 suppressed hat ({hihat_flux:.3f}) -> clean blackout"
+        elif is_c3_active and drums_active:
+            decision_summary = f"[DRUM PRIORITY] Watching kick {kick_flux:.2f}/{dynamic_thresh:.2f}, snare {high_flux:.2f}/{high_thresh:.2f} -> black"
+        else:
+            decision_summary = f"[MELODIC IDLE] Watching {melodic_flux:.2f}/{mel_thresh:.2f} + drums -> black gap"
+
+        self._last_engine_brain = {
+            "raw_rms": float(raw_rms),
+            "raw_peak": float(raw_peak),
+            "rolling_peak": float(self.rolling_peak),
+            "agc_gain": float(total_gain),
+            "user_gain": float(self.user_gain),
+            "user_sensitivity": float(self.user_sensitivity),
+            "is_silent": False,
+            "curr_sub_bass": float(curr_sub_bass),
+            "curr_kick": float(curr_kick),
+            "curr_bass": float(curr_bass),
+            "curr_mid": float(curr_mid),
+            "curr_high": float(curr_high),
+            "curr_total": float(curr_total),
+            "sub_flux": float(sub_flux),
+            "sub_thresh": float(sub_thresh),
+            "kick_flux": float(kick_flux),
+            "bass_flux": float(bass_flux),
+            "dynamic_thresh": float(dynamic_thresh),
+            "high_flux": float(high_flux),
+            "high_thresh": float(high_thresh),
+            "hihat_flux": float(hihat_flux),
+            "hihat_thresh": float(hihat_thresh),
+            "mid_flux": float(mid_flux),
+            "bin_mel_flux": float(bin_mel_flux),
+            "melodic_energy": float(melodic_energy),
+            "melodic_flux": float(melodic_flux),
+            "mel_thresh": float(mel_thresh),
+            "raw_surge": bool(raw_surge),
+            "hfc_flux": float(hfc_flux),
+            "mean_hfc": float(mean_hfc),
+            "is_attack_transient": bool(is_attack_transient),
+            "drums_active": bool(drums_active),
+            "drum_quiet_sec": float(min(99.9, drum_quiet_sec)),
+            "kick_cd_rem": float(kick_cd_rem),
+            "snare_cd_rem": float(snare_cd_rem),
+            "drop_cd_rem": float(drop_cd_rem),
+            "eff_bpm": float(eff_bpm),
+            "api_bpm": float(self.api_bpm),
+            "estimated_bpm": float(self.estimated_bpm),
+            "bpm_source": str(self.bpm_source),
+            "beat_phase": float(self.beat_phase),
+            "grid_mult": float(grid_mult),
+            "is_downbeat": bool(self.is_on_grid_downbeat),
+            "is_backbeat": bool(self.is_on_grid_backbeat),
+            "hihat_gated_c3": bool(is_c3_active),
+            "decision_summary": decision_summary,
+        }
 
         # 10. Perceptual Loudness Curve for Visual Meters (Power curve mapping)
         # Raw RMS energies map into punchy 0% - 100% meter heights
@@ -1060,7 +1158,10 @@ class BeatDetector:
             "sub_flux": float(sub_flux) if 'sub_flux' in locals() else 0.0,
             "grid_mult": float(grid_mult) if 'grid_mult' in locals() else 1.0,
             "is_attack_transient": bool(is_attack_transient) if 'is_attack_transient' in locals() else True,
+            "melodic_flux": float(melodic_flux) if 'melodic_flux' in locals() else 0.0,
+            "mel_thresh": float(mel_thresh) if 'mel_thresh' in locals() else 0.018,
             "engine_name": (self.engine_mode if is_smart_active else "colors1.0"),
+            "engine_brain": dict(getattr(self, "_last_engine_brain", {})),
         }
 
     def _update_autocorr_bpm(self):

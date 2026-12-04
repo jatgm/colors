@@ -4,9 +4,13 @@ Supports multi-monitor borderless fullscreen, Extreme Crazy Overdrive,
 and multi-computer Bluetooth & Network synchronization (Host / Client).
 """
 
+import os
 import sys
 import time
 import numpy as np
+
+os.environ.setdefault("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
+os.environ.setdefault("SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
 import pygame
 from config import (
     FPS_CAP,
@@ -40,7 +44,7 @@ from console_window import PopoutConsoleWindow
 class ColorsApp:
     def __init__(self):
         pygame.init()
-        pygame.display.set_caption("colors // DUAL MONITOR & AUDIO VISUALIZER")
+        pygame.display.set_caption("colors")
 
         # Display manager for multi-monitor setup
         self.display_mgr = DisplayManager()
@@ -143,6 +147,7 @@ class ColorsApp:
     def run(self):
         """Main game and render loop."""
         winmm = None
+        kernel32 = None
         timer_1ms_active = False
         if sys.platform == "win32":
             try:
@@ -152,9 +157,28 @@ class ColorsApp:
                     timer_1ms_active = True
             except Exception:
                 winmm = None
+            try:
+                import ctypes
+                kernel32 = ctypes.windll.kernel32
+                h_proc = kernel32.GetCurrentProcess()
+                kernel32.SetPriorityClass(h_proc, 0x00008000)  # ABOVE_NORMAL_PRIORITY_CLASS
+
+                class _POWER_THROTTLING(ctypes.Structure):
+                    _fields_ = [
+                        ("Version", ctypes.c_uint32),
+                        ("ControlMask", ctypes.c_uint32),
+                        ("StateMask", ctypes.c_uint32),
+                    ]
+
+                p_state = _POWER_THROTTLING(1, 0x1, 0x0)  # Prevent EcoQoS throttling when unfocused
+                kernel32.SetProcessInformation(h_proc, 4, ctypes.byref(p_state), ctypes.sizeof(p_state))
+                kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
+            except Exception:
+                kernel32 = None
 
         self.audio_mgr.start()
         last_perf = time.perf_counter()
+        next_frame_t = last_perf
         last_host_sync_time = 0.0
 
         try:
@@ -486,10 +510,10 @@ class ColorsApp:
                     self.media_mgr,
                 )
 
-                # 4b. Stream deep telemetry to popped-out console window (~14 Hz) asynchronously
+                # 4b. Stream deep telemetry to popped-out console window (~60 Hz) asynchronously
                 pop_open = self.console_popout.is_open()
                 self.hud.console_popped_out = pop_open
-                if pop_open and (now_perf - self.last_popout_push >= 0.068):
+                if pop_open and (now_perf - self.last_popout_push >= 0.016):
                     self.last_popout_push = now_perf
                     snap = PopoutConsoleWindow.build_snapshot(
                         audio_state=audio_state,
@@ -536,9 +560,21 @@ class ColorsApp:
                         packet = self.visualizer.get_sync_packet(audio_state, is_beat_event=has_beat)
                         self.sync_mgr.broadcast_beat(packet)
 
-                # 7. Display swap & frame cap (matches active monitor refresh rate with hardware vsync)
+                # 7. Display swap & precision frame pacing (stays full-rate even when unfocused)
                 pygame.display.flip()
-                self.clock.tick(getattr(self, "fps_cap", FPS_CAP))
+                target_fps = max(30.0, float(getattr(self, "fps_cap", FPS_CAP) or FPS_CAP))
+                frame_period = 1.0 / target_fps
+                next_frame_t += frame_period
+                now_after = time.perf_counter()
+                if next_frame_t < now_after - frame_period:
+                    next_frame_t = now_after + frame_period
+                else:
+                    rem = next_frame_t - now_after
+                    if rem > 0.0022:
+                        time.sleep(rem - 0.0018)
+                    while time.perf_counter() < next_frame_t:
+                        time.sleep(0)
+                self.clock.tick()
 
         finally:
             self.console_popout.close()
@@ -548,6 +584,11 @@ class ColorsApp:
             self.razer_mgr.stop()
             self.audio_mgr.stop()
             self.sync_mgr.stop()
+            if kernel32 is not None:
+                try:
+                    kernel32.SetThreadExecutionState(0x80000000)
+                except Exception:
+                    pass
             if timer_1ms_active and winmm is not None:
                 try:
                     winmm.timeEndPeriod(1)

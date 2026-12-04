@@ -1,9 +1,9 @@
 """
-Standalone native pop-out Engine Brain & Logic Telemetry Console window for colors.
+Standalone pop-out Console window for colors.
 Runs the Tkinter UI in an isolated worker subprocess over non-blocking stdin/stdout JSON
 pipes so Pygame strobe rendering, COM, and 165Hz frame pacing remain completely untouched.
 
-STRICT REQUIREMENT: Zero emojis. Pure cyber-studio telemetry.
+STRICT REQUIREMENT: Zero emojis.
 """
 
 import os
@@ -275,7 +275,7 @@ class PopoutConsoleWindow:
             self._last_snapshot = snapshot
             if self._proc is None or self._proc.poll() is not None:
                 return
-            if (now - self._last_push_time) < 0.060:
+            if (now - self._last_push_time) < 0.015:
                 return
             self._last_push_time = now
             self._pending_snapshot = snapshot
@@ -358,18 +358,30 @@ def _draw_worker_canvas(canvas, snap, hist):
             txt_id = canvas.create_text(cx + ch_w // 2, h - 13, text=NOTE_NAMES[p], fill="#7090b0", font=("Consolas", 7))
             chroma_items.append((rect_id, txt_id, cx, cx + ch_w))
 
+        hit_slots = []
+        for _ in range(28):
+            h_bg = canvas.create_rectangle(0, 0, 0, 0, fill="#00d278", outline="", state="hidden")
+            h_tx = canvas.create_text(0, 0, text="", fill="#08140c", font=("Consolas", 7, "bold"), state="hidden")
+            hit_slots.append([h_bg, h_tx, "", "", False])
+
+        grid_lines = [
+            [canvas.create_line(0, 0, 0, 0, fill="#123848", state="hidden"), "#123848", False]
+            for _ in range(120)
+        ]
+
         cache = {
             "size": (w, h),
             "line_th": line_th,
             "line_mf": line_mf,
             "line_bf": line_bf,
             "line_out": line_out,
+            "out_color": "#00f0ff",
             "spec_rects": spec_rects,
-            "chroma_items": chroma_items,
+            "chroma_items": [[rid, tid, cx0, cx1, "#2a4c70", "#7090b0"] for (rid, tid, cx0, cx1) in chroma_items],
+            "hit_slots": hit_slots,
+            "grid_lines": grid_lines,
         }
         canvas._ui_cache = cache
-
-    canvas.delete("dyn")
 
     n_hist = len(hist)
     max_n = 120
@@ -378,19 +390,35 @@ def _draw_worker_canvas(canvas, snap, hist):
     def hx(idx):
         return s_x0 + int((idx + off) * s_w / max(1, max_n - 1))
 
+    grid_lines = cache["grid_lines"]
+    hit_slots = cache["hit_slots"]
+    used_grids = 0
+    used_hits = 0
+
     if n_hist >= 2:
         pts_th, pts_bf, pts_mf, pts_out = [], [], [], []
         hit_min_x = s_x0 + 38
+        last_hit_x = -999
+        up_span = max(1, up_bot - up_top)
+        low_span = max(1, low_bot - low_top)
         for i, itm in enumerate(hist):
             xi = hx(i)
-            if itm["is_downbeat"]:
-                canvas.create_line(xi, up_top, xi, low_bot, fill="#123848", tags="dyn")
-            elif itm["is_backbeat"]:
-                canvas.create_line(xi, up_top, xi, low_bot, fill="#282414", tags="dyn")
-            pts_th.extend([xi, up_bot - int(min(1.0, itm["b_thresh"]) * (up_bot - up_top))])
-            pts_bf.extend([xi, up_bot - int(min(1.1, itm["b_flux"]) * (up_bot - up_top))])
-            pts_mf.extend([xi, up_bot - int(min(1.1, itm["mel_flux"] * 2.2) * (up_bot - up_top))])
-            pts_out.extend([xi, low_bot - int(min(1.0, itm["eff_alpha"]) * (low_bot - low_top))])
+            if (itm["is_downbeat"] or itm["is_backbeat"]) and used_grids < len(grid_lines):
+                g_col = "#123848" if itm["is_downbeat"] else "#282414"
+                slot = grid_lines[used_grids]
+                canvas.coords(slot[0], xi, up_top, xi, low_bot)
+                if slot[1] != g_col:
+                    canvas.itemconfig(slot[0], fill=g_col)
+                    slot[1] = g_col
+                if not slot[2]:
+                    canvas.itemconfig(slot[0], state="normal")
+                    slot[2] = True
+                used_grids += 1
+
+            pts_th.extend([xi, up_bot - int(min(1.0, itm["b_thresh"]) * up_span)])
+            pts_bf.extend([xi, up_bot - int(min(1.1, itm["b_flux"]) * up_span)])
+            pts_mf.extend([xi, up_bot - int(min(1.1, itm["mel_flux"] * 2.2) * up_span)])
+            pts_out.extend([xi, low_bot - int(min(1.0, itm["eff_alpha"]) * low_span)])
 
             badge = None
             if itm["is_drop"]:
@@ -403,10 +431,20 @@ def _draw_worker_canvas(canvas, snap, hist):
                 badge = ("SNARE", "#f0c82c", "#141004")
             elif itm["is_melodic"]:
                 badge = ("NOTE", "#28f0b8", "#041410")
-            if badge and xi >= hit_min_x:
+            if badge and xi >= hit_min_x and (xi - last_hit_x) >= 18 and used_hits < len(hit_slots):
                 b_txt, b_bg, b_fg = badge
-                canvas.create_rectangle(xi - 16, hit_top + 2, xi + 16, hit_bot - 2, fill=b_bg, outline="", tags="dyn")
-                canvas.create_text(xi, (hit_top + hit_bot) // 2, text=b_txt, fill=b_fg, font=("Consolas", 7, "bold"), tags="dyn")
+                hs = hit_slots[used_hits]
+                canvas.coords(hs[0], xi - 16, hit_top + 2, xi + 16, hit_bot - 2)
+                canvas.coords(hs[1], xi, (hit_top + hit_bot) // 2)
+                if hs[2] != b_bg or not hs[4]:
+                    canvas.itemconfig(hs[0], fill=b_bg, state="normal")
+                    hs[2] = b_bg
+                if hs[3] != (b_txt, b_fg) or not hs[4]:
+                    canvas.itemconfig(hs[1], text=b_txt, fill=b_fg, state="normal")
+                    hs[3] = (b_txt, b_fg)
+                hs[4] = True
+                last_hit_x = xi
+                used_hits += 1
 
         if len(pts_th) >= 4:
             canvas.coords(cache["line_th"], *pts_th)
@@ -419,8 +457,24 @@ def _draw_worker_canvas(canvas, snap, hist):
             canvas.tag_raise(cache["line_bf"])
         if len(pts_out) >= 4:
             canvas.coords(cache["line_out"], *pts_out)
-            canvas.itemconfig(cache["line_out"], fill=hist[-1]["color"])
+            out_col = hist[-1]["color"]
+            if cache["out_color"] != out_col:
+                canvas.itemconfig(cache["line_out"], fill=out_col)
+                cache["out_color"] = out_col
             canvas.tag_raise(cache["line_out"])
+
+    for g_idx in range(used_grids, len(grid_lines)):
+        slot = grid_lines[g_idx]
+        if slot[2]:
+            canvas.itemconfig(slot[0], state="hidden")
+            slot[2] = False
+
+    for h_idx in range(used_hits, len(hit_slots)):
+        hs = hit_slots[h_idx]
+        if hs[4]:
+            canvas.itemconfig(hs[0], state="hidden")
+            canvas.itemconfig(hs[1], state="hidden")
+            hs[4] = False
 
     bars = snap["spectrum_bars"]
     sp_span = max(1, sp_bot - sp_top)
@@ -432,16 +486,46 @@ def _draw_worker_canvas(canvas, snap, hist):
     top_p = snap["pitch_idx"]
     sec_p = snap["sec_pitch_idx"]
     ch_span = max(2, ch_bot - ch_top)
-    for p, (rid, tid, cx0, cx1) in enumerate(cache["chroma_items"]):
+    for p, item in enumerate(cache["chroma_items"]):
+        rid, tid, cx0, cx1, prev_pc, prev_tc = item
         cval = min(1.0, max(0.0, chroma[p] * 3.0))
         ch_h = max(2, int(cval * ch_span))
         p_col = "#00ffbe" if p == top_p else ("#ff6ee0" if p == sec_p else "#2a4c70")
+        t_col = "#ffffff" if p in (top_p, sec_p) else "#7090b0"
         canvas.coords(rid, cx0, ch_bot - ch_h, cx1, ch_bot)
-        canvas.itemconfig(rid, fill=p_col)
-        canvas.itemconfig(tid, fill=("#ffffff" if p in (top_p, sec_p) else "#7090b0"))
+        if prev_pc != p_col:
+            canvas.itemconfig(rid, fill=p_col)
+            item[4] = p_col
+        if prev_tc != t_col:
+            canvas.itemconfig(tid, fill=t_col)
+            item[5] = t_col
+
+
+def _boost_windows_worker_scheduling():
+    """Keep detached Tk console running smoothly at 60 FPS even when Pygame or another app has focus."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        h_proc = kernel32.GetCurrentProcess()
+        kernel32.SetPriorityClass(h_proc, 0x00008000)  # ABOVE_NORMAL_PRIORITY_CLASS
+
+        class _POWER_THROTTLING(ctypes.Structure):
+            _fields_ = [
+                ("Version", ctypes.c_uint32),
+                ("ControlMask", ctypes.c_uint32),
+                ("StateMask", ctypes.c_uint32),
+            ]
+
+        state = _POWER_THROTTLING(1, 0x1, 0x0)  # Disable EXECUTION_SPEED throttling (EcoQoS)
+        kernel32.SetProcessInformation(h_proc, 4, ctypes.byref(state), ctypes.sizeof(state))
+    except Exception:
+        pass
 
 
 def _run_popout_worker():
+    _boost_windows_worker_scheduling()
     import tkinter as tk
     from tkinter import scrolledtext
 
@@ -499,7 +583,7 @@ def _run_popout_worker():
     threading.Thread(target=stdin_reader, daemon=True).start()
 
     root = tk.Tk()
-    root.title("colors // Engine Brain & Logic Telemetry Console")
+    root.title("colors - Console")
     root.geometry("1220x780")
     root.minsize(900, 600)
     root.configure(bg="#080c14")
@@ -540,7 +624,7 @@ def _run_popout_worker():
     hdr = tk.Frame(root, bg="#0e1420", highlightbackground="#1c2a3e", highlightthickness=1)
     hdr.pack(fill="x", padx=8, pady=(8, 4))
 
-    tk.Label(hdr, text="colors // ENGINE BRAIN & LOGIC CONSOLE [DETACHED]", fg="#e6f2ff", bg="#0e1420", font=mono_hdr).pack(side="left", padx=10, pady=6)
+    tk.Label(hdr, text="colors - Live Console", fg="#e6f2ff", bg="#0e1420", font=mono_hdr).pack(side="left", padx=10, pady=6)
     lbl_eng = tk.Label(hdr, text="[colors3.0]", fg="#00ffbe", bg="#0b2822", font=mono_sub, padx=8, pady=2)
     lbl_eng.pack(side="left", padx=6)
 
@@ -556,7 +640,7 @@ def _run_popout_worker():
 
     gate_fr = tk.Frame(thought_fr, bg="#0b101b")
     gate_fr.pack(side="right", padx=8, pady=4)
-    lbl_thought = tk.Label(thought_fr, text="THOUGHT: Waiting for audio telemetry stream...", fg="#00ffbe", bg="#0b101b", font=mono_sub, anchor="w")
+    lbl_thought = tk.Label(thought_fr, text="STATUS: Waiting for audio stream...", fg="#00ffbe", bg="#0b101b", font=mono_sub, anchor="w")
     lbl_thought.pack(side="left", fill="x", expand=True, padx=10, pady=5)
     gate_labels = {}
     for g_key, g_init in (
@@ -598,7 +682,7 @@ def _run_popout_worker():
 
     log_hdr = tk.Frame(root, bg="#0b101b")
     log_hdr.pack(fill="x", padx=8, pady=(4, 0))
-    tk.Label(log_hdr, text="// CHRONOLOGICAL ENGINE DECISION STREAM", fg="#64a8e0", bg="#0b101b", font=mono_sm).pack(side="left", padx=4)
+    tk.Label(log_hdr, text="EVENT LOG", fg="#64a8e0", bg="#0b101b", font=mono_sm).pack(side="left", padx=4)
 
     filter_btns = {}
     for fm in ("ALL", "TRIGS", "GATES", "PLL", "HW"):
@@ -627,7 +711,16 @@ def _run_popout_worker():
     for tag_k, tag_hex in tag_colors.items():
         log_box.tag_config(tag_k, foreground=tag_hex)
 
+    ui_prev = {}
+
+    def _set_cfg(widget, key, **kw):
+        val = tuple(kw.items())
+        if ui_prev.get(key) != val:
+            ui_prev[key] = val
+            widget.config(**kw)
+
     def refresh():
+        t_start = time.perf_counter()
         with lock:
             if state["quit_requested"]:
                 root.destroy()
@@ -639,14 +732,15 @@ def _run_popout_worker():
             clear_req = state["clear_requested"]
             state["clear_requested"] = False
 
-        btn_pause.config(
+        _set_cfg(
+            btn_pause, "btn_pause",
             text=("PAUSED" if is_paused else "LIVE"),
             fg=("#ffb838" if is_paused else "#00ff88"),
             bg=("#322210" if is_paused else "#0c2c1e"),
         )
         for fm, fb in filter_btns.items():
             act = (fmode == fm)
-            fb.config(bg=("#144038" if act else "#141e2e"), fg=("#00ffbe" if act else "#a0b8d0"))
+            _set_cfg(fb, f"fb_{fm}", bg=("#144038" if act else "#141e2e"), fg=("#00ffbe" if act else "#a0b8d0"))
 
         if clear_req:
             log_box.configure(state="normal")
@@ -656,11 +750,11 @@ def _run_popout_worker():
         if snap:
             eng = snap["engine_name"]
             eng_col = "#00ffbe" if eng == "colors3.0" else ("#00f0ff" if eng == "colors2.0" else "#ff8c14")
-            lbl_eng.config(text=f"[{eng}]", fg=eng_col)
-            lbl_meta.config(text=f"{snap['track_title'][:28]}  |  {snap['bpm']:.1f} BPM [{snap['bpm_source']}]  |  SEC:{snap['section_name']}  |  KEY:{snap['pitch_name']}  |  MODE:{snap['vis_mode']}")
+            _set_cfg(lbl_eng, "lbl_eng", text=f"[{eng}]", fg=eng_col)
+            _set_cfg(lbl_meta, "lbl_meta", text=f"{snap['track_title'][:28]}  |  {snap['bpm']:.1f} BPM [{snap['bpm_source']}]  |  SEC:{snap['section_name']}  |  KEY:{snap['pitch_name']}  |  MODE:{snap['vis_mode']}")
 
             brain = snap["brain"]
-            lbl_thought.config(text=f"THOUGHT: {brain.get('decision_summary', 'Standby')}", fg=eng_col)
+            _set_cfg(lbl_thought, "lbl_thought", text=f"STATUS: {brain.get('decision_summary', 'Standby')}", fg=eng_col)
 
             is_sil = bool(brain.get("is_silent", False))
             d_act = bool(brain.get("drums_active", False))
@@ -670,18 +764,18 @@ def _run_popout_worker():
             d_cd = float(brain.get("drop_cd_rem", 0.0))
             hat_c3 = bool(brain.get("hihat_gated_c3", eng == "colors3.0"))
 
-            gate_labels["noise"].config(text=("NOISE:SILENT" if is_sil else f"NOISE:OPEN({brain.get('raw_rms', 0):.3f})"), fg=("#ff8050" if is_sil else "#00ff96"))
-            gate_labels["prio"].config(text=(f"PRIO:DRUMS({dq_sec:.1f}s)" if d_act else f"PRIO:MELODIC({dq_sec:.1f}s)"), fg=("#50d8ff" if d_act else "#38ffbe"))
-            gate_labels["sub"].config(text=("808:ATTACK" if is_att else "808:TAIL-GATED"), fg=("#00ff96" if is_att else "#ff9040"))
-            gate_labels["pll"].config(text=f"PLL:{g_mult:.2f}x", fg=("#00ff96" if g_mult < 0.95 else ("#ff9040" if g_mult > 1.05 else "#b8d0e8")))
-            gate_labels["drop"].config(text=(f"DROP:CD {d_cd:.1f}s" if d_cd > 0.05 else "DROP:ARMED"), fg=("#ffb840" if d_cd > 0.05 else "#ff5c70"))
-            gate_labels["hat"].config(text=("HAT:GATED(c3)" if hat_c3 else "HAT:ACTIVE"), fg=("#88a0b8" if hat_c3 else "#00e0ff"))
+            _set_cfg(gate_labels["noise"], "g_noise", text=("NOISE:SILENT" if is_sil else f"NOISE:OPEN({brain.get('raw_rms', 0):.3f})"), fg=("#ff8050" if is_sil else "#00ff96"))
+            _set_cfg(gate_labels["prio"], "g_prio", text=(f"PRIO:DRUMS({dq_sec:.1f}s)" if d_act else f"PRIO:MELODIC({dq_sec:.1f}s)"), fg=("#50d8ff" if d_act else "#38ffbe"))
+            _set_cfg(gate_labels["sub"], "g_sub", text=("808:ATTACK" if is_att else "808:TAIL-GATED"), fg=("#00ff96" if is_att else "#ff9040"))
+            _set_cfg(gate_labels["pll"], "g_pll", text=f"PLL:{g_mult:.2f}x", fg=("#00ff96" if g_mult < 0.95 else ("#ff9040" if g_mult > 1.05 else "#b8d0e8")))
+            _set_cfg(gate_labels["drop"], "g_drop", text=(f"DROP:CD {d_cd:.1f}s" if d_cd > 0.05 else "DROP:ARMED"), fg=("#ffb840" if d_cd > 0.05 else "#ff5c70"))
+            _set_cfg(gate_labels["hat"], "g_hat", text=("HAT:GATED(c3)" if hat_c3 else "HAT:ACTIVE"), fg=("#88a0b8" if hat_c3 else "#00e0ff"))
 
             b_flux = snap["bass_flux"]
             b_th = max(1e-4, snap["dynamic_thresh"])
             k_flux = float(brain.get("kick_flux", b_flux))
             k_ratio = k_flux / b_th if snap["dynamic_thresh"] > 0 else 0.0
-            card_texts[0].config(text=(
+            _set_cfg(card_texts[0], "card_0", text=(
                 f"Raw RMS: {brain.get('raw_rms', 0):.4f} | Peak: {brain.get('raw_peak', 0):.3f}\n"
                 f"RollPeak: {brain.get('rolling_peak', 0):.3f} | AGC: {brain.get('agc_gain', 1):.1f}x\n"
                 f"KickFlux: {k_flux:.3f} / Th: {snap['dynamic_thresh']:.3f} ({k_ratio:.2f}x)\n"
@@ -691,7 +785,7 @@ def _run_popout_worker():
             s_flux = snap["sub_flux"]
             s_th = max(1e-4, snap["sub_thresh"])
             s_rat = s_flux / s_th if snap["sub_thresh"] > 0 else 0.0
-            card_texts[1].config(text=(
+            _set_cfg(card_texts[1], "card_1", text=(
                 f"Sub: {brain.get('curr_sub_bass', 0):.3f} | SubFlux: {s_flux:.3f} / {snap['sub_thresh']:.3f} ({s_rat:.2f}x)\n"
                 f"Total: {brain.get('curr_total', 0):.3f} | Bass: {brain.get('curr_bass', 0):.3f}\n"
                 f"Drop CD: {d_cd:.2f}s | Envelope: {'ATTACK PASS' if is_att else 'TAIL BLOCKED'}\n"
@@ -702,14 +796,14 @@ def _run_popout_worker():
             h_th = snap["high_thresh"]
             m_flux = snap["melodic_flux"]
             m_th = max(1e-4, snap["mel_thresh"])
-            card_texts[2].config(text=(
+            _set_cfg(card_texts[2], "card_2", text=(
                 f"HighFlux: {h_flux:.3f} / {h_th:.3f} | Snare CD: {brain.get('snare_cd_rem', 0):.2f}s\n"
                 f"Mid: {brain.get('curr_mid', 0):.3f} | MidFlux: {brain.get('mid_flux', 0):.3f} | BinFlux: {brain.get('bin_mel_flux', 0):.3f}\n"
                 f"MelFlux: {m_flux:.3f} / {snap['mel_thresh']:.3f} ({(m_flux/m_th):.2f}x) Surge:{brain.get('raw_surge', False)}\n"
                 f"Priority: {'DRUMS' if d_act else 'MELODIC FALLBACK'} (quiet {dq_sec:.1f}s / {float(brain.get('drum_window_sec', 1.25)):.2f}s)"
             ))
 
-            card_texts[3].config(text=(
+            _set_cfg(card_texts[3], "card_3", text=(
                 f"Eff BPM: {snap['bpm']:.1f} ({snap['bpm_source']}) | Conf: {int(snap['bpm_confidence']*100)}%\n"
                 f"API BPM: {snap['api_bpm']:.1f} | AutoCorr: {brain.get('estimated_bpm', 0):.1f}\n"
                 f"Phase phi: {snap['beat_phase']:.2f} | Drift: {snap['phase_drift_ms']:+.1f}ms\n"
@@ -717,7 +811,7 @@ def _run_popout_worker():
             ))
 
             sp = snap["section_probs"]
-            card_texts[4].config(text=(
+            _set_cfg(card_texts[4], "card_4", text=(
                 f"Pitch: {snap['pitch_name']} (cls {snap['pitch_idx']}) conf {int(snap['pitch_conf']*100)}%\n"
                 f"Interval: {snap['harmonic_progression']}\n"
                 f"Section: {snap['section_name']} (V:{sp.get('verse',0)}% B:{sp.get('buildup',0)}% C:{sp.get('chorus',0)}% BR:{sp.get('breakdown',0)}%)\n"
@@ -726,7 +820,7 @@ def _run_popout_worker():
 
             mt = snap["mouse_telem"]
             lt = snap["legion_telem"]
-            card_texts[5].config(text=(
+            _set_cfg(card_texts[5], "card_5", text=(
                 f"Flash Alpha: {int(snap['eff_alpha']*100)}% | Burst:{snap['burst_remaining']} | Decay:{snap['decay_rate']:.1f} | {_rgb_hex(snap['cur_color'])}\n"
                 f"Mouse: {mt.get('name','None')} [{mt.get('state','--')}] {_rgb_hex(mt.get('color',(0,0,0)))} ({mt.get('packets',0)} pkts)\n"
                 f"Kbd: {mt.get('kbd_name','None')} ({mt.get('kbd_packets',0)} pkts) | BLE:{snap['ble_state']}\n"
@@ -762,9 +856,10 @@ def _run_popout_worker():
                 log_box.see("end")
                 log_box.configure(state="disabled")
 
-        root.after(65, refresh)
+        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+        root.after(max(4, 16 - elapsed_ms), refresh)
 
-    root.after(30, refresh)
+    root.after(16, refresh)
     root.mainloop()
 
 

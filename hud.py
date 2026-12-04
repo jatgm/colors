@@ -2381,7 +2381,7 @@ class HUD:
         if (
             self._console_surf is not None
             and self._console_cache_key == cache_key
-            and (now_c - self._console_cache_t < 0.032)
+            and (now_c - self._console_cache_t < 0.015)
         ):
             screen.blit(self._console_surf, (self.console_rect.x, self.console_rect.y))
             return
@@ -2404,10 +2404,10 @@ class HUD:
         pygame.draw.line(c_surf, (*accent_col, 70), (8, hdr_h), (c_w - 8, hdr_h))
 
         # Title
-        title_str = "colors // REAL-TIME LOGIC & MATH TELEMETRY CONSOLE"
+        title_str = "colors - Live Console"
         if c_w < 920:
-            title_str = "colors // TELEMETRY CONSOLE"
-        t_surf = self.font_section.render(title_str, True, (240, 245, 255))
+            title_str = "colors - Console"
+        t_surf = self._txt(self.font_section, title_str, (240, 245, 255))
         c_surf.blit(t_surf, (12, (hdr_h - t_surf.get_height()) // 2))
 
         # Live dot & Engine badge
@@ -2478,7 +2478,7 @@ class HUD:
 
         thought_str = str(brain.get("decision_summary", "Standby / listening to live stream"))
         c_surf.set_clip(pygame.Rect(thought_rect.x + 6, thought_y, max(60, gx_r - thought_rect.x - 10), thought_h))
-        c_surf.blit(self.font_tiny.render(f"BRAIN: {thought_str}", True, accent_col), (thought_rect.x + 8, thought_y + 5))
+        c_surf.blit(self._txt(self.font_tiny, f"STATUS: {thought_str}", accent_col), (thought_rect.x + 8, thought_y + 5))
         c_surf.set_clip(None)
 
         # 2. Large Visualizer Deck: Transients, Spectrum & Detonation Scope
@@ -2684,7 +2684,7 @@ class HUD:
         pygame.draw.rect(c_surf, (5, 7, 12, 245), term_rect, border_radius=4)
         pygame.draw.rect(c_surf, (24, 38, 56, 170), term_rect, width=1, border_radius=4)
 
-        t_lbl = self.font_tiny.render("// REAL-TIME TRIGGER RATIONALE & DECISION FEED (CHRONOLOGICAL STREAM)", True, (70, 135, 190))
+        t_lbl = self._txt(self.font_tiny, "EVENT LOG", (70, 135, 190))
         c_surf.blit(t_lbl, (term_rect.x + 8, term_rect.y + 4))
 
         # Track Chroma volatile packet dispatches

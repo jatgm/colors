@@ -86,12 +86,12 @@ RAZER_MOUSE_MATRIX_PIDS = {
 
 
 def _spin_wait(sec):
-    """High-precision sub-millisecond wait avoiding Windows 15.6ms thread sleep rounding."""
+    """High-precision sub-millisecond wait avoiding Windows 15.6ms thread sleep rounding while yielding the GIL."""
     if sec <= 0.0:
         return
     t_end = time.perf_counter() + sec
     while time.perf_counter() < t_end:
-        pass
+        time.sleep(0)
 
 
 def _create_razer_report(command_class, command_id, data_size, arguments, txn=0x3F):

@@ -1,5 +1,5 @@
 @echo off
-title colors - Audio Visualizer & Strobe System (Administrator)
+title colors - Audio Visualizer ^& Strobe System (Administrator)
 cd /d "%~dp0"
 
 net session >nul 2>&1

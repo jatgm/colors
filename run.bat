@@ -1,5 +1,5 @@
 @echo off
-title colors - Audio Visualizer & Strobe System
+title colors - Audio Visualizer ^& Strobe System
 cd /d "%~dp0"
 python main.py
 if errorlevel 1 (

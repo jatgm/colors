@@ -85,6 +85,15 @@ RAZER_MOUSE_MATRIX_PIDS = {
 }
 
 
+def _spin_wait(sec):
+    """High-precision sub-millisecond wait avoiding Windows 15.6ms thread sleep rounding."""
+    if sec <= 0.0:
+        return
+    t_end = time.perf_counter() + sec
+    while time.perf_counter() < t_end:
+        pass
+
+
 def _create_razer_report(command_class, command_id, data_size, arguments, txn=0x3F):
     """Generate 90-byte Razer control report with XOR checksum."""
     r = bytearray(90)
@@ -211,8 +220,19 @@ class KeyboardMatrixEngine:
             if is_kick or kick_int > 0.65:
                 if (now - self.last_kick_time) >= 0.075:
                     self.last_kick_time = now
-                    # Derive high-energy shockwave color
-                    base_k = col_left if max(col_left) > 40 else (0, 240, 255)
+                    # Derive contrasting vibrant shockwave crest color (multi-color ripple over base flash)
+                    sec_hint = vis_state.get("secondary_color") if vis_state else None
+                    pal_cols = vis_state.get("palette_colors", []) if vis_state else []
+                    base_k = None
+                    if isinstance(sec_hint, (tuple, list)) and len(sec_hint) >= 3 and max(sec_hint) > 40 and tuple(sec_hint[:3]) != tuple(col_left[:3]):
+                        base_k = tuple(sec_hint[:3])
+                    elif pal_cols:
+                        for pc in pal_cols:
+                            if len(pc) >= 3 and max(pc) > 40 and tuple(pc[:3]) != tuple(col_left[:3]):
+                                base_k = tuple(pc[:3])
+                                break
+                    if base_k is None:
+                        base_k = col_left if max(col_left) > 40 else (0, 240, 255)
                     max_k = max(base_k) or 1
                     scale_k = 255.0 / max_k
                     k_col = (
@@ -222,10 +242,10 @@ class KeyboardMatrixEngine:
                     )
                     if len(self.shockwaves) < 3:
                         decay_val = float(vis_state.get("decay", 16.0)) if vis_state else 16.0
-                        sw_decay = max(5.5, decay_val * 0.48) if strobe_cut else 3.4
+                        sw_decay = max(4.8, decay_val * 0.42) if strobe_cut else 3.4
                         self.shockwaves.append({
                             "radius": 0.0,
-                            "speed": 80.0 if strobe_cut else 56.0,
+                            "speed": 70.0 if strobe_cut else 52.0,
                             "max_radius": 24.0,
                             "color": k_col,
                             "intensity": 1.0,
@@ -937,6 +957,7 @@ class RazerChromaManager:
                 "strobe_alpha": float(getattr(visualizer, "last_eff_intensity_0", 0.0)),
                 "decay": float(getattr(visualizer, "decay_rate", 16.0)),
                 "palette_colors": list(getattr(visualizer, "palette_colors", [])),
+                "secondary_color": tuple(int(c) for c in getattr(visualizer, "secondary_color", (255, 60, 200))[:3]),
                 "solid_color_active": getattr(visualizer, "solid_color_active", False),
                 "solid_color": getattr(visualizer, "solid_color", (255, 0, 0)),
                 "overdrive_mode": getattr(visualizer, "overdrive_mode", False),
@@ -1093,12 +1114,12 @@ class RazerChromaManager:
                                     if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91):
                                         self.mouse_packet_count += 1
                                         sent_any = True
-                                    time.sleep(0.0012)
+                                    _spin_wait(0.0008)
                                     if not self.running or not self.enabled:
                                         break
                                     buf_sw[1:] = _create_razer_report(0x0F, 0x02, 0x0C, [0x00, 0x00, 0x08], txn=m_txn)
                                     self.hid.HidD_SetFeature(dev.handle, cbuf_sw, 91)
-                                    time.sleep(0.0012)
+                                    _spin_wait(0.0008)
                                     if not self.running or not self.enabled:
                                         break
                                 # Also send true hardware EFFECT_NONE (0x00) with VARSTORE (0x01) so logo cuts physically black
@@ -1108,7 +1129,7 @@ class RazerChromaManager:
                                     sent_any = True
                                 last_hid_write_time = time.perf_counter()
                                 if getattr(dev, "has_scroll_wheel", False):
-                                    time.sleep(0.0012)
+                                    _spin_wait(0.0008)
                                     if not self.running or not self.enabled:
                                         break
                                     buf_sw_static_black[1:] = _create_razer_report(0x0F, 0x02, 0x06, [0x01, 0x01, 0x00, 0x00, 0x00, 0x00], txn=m_txn)
@@ -1143,7 +1164,7 @@ class RazerChromaManager:
                                     if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91):
                                         self.mouse_packet_count += 1
                                         sent_any = True
-                                    time.sleep(0.0012)
+                                    _spin_wait(0.0008)
                                     if not self.running or not self.enabled:
                                         break
                                     buf_sw[1:] = _create_razer_report(0x0F, 0x02, 0x0C, [0x00, 0x00, 0x08], txn=m_txn)
@@ -1157,7 +1178,7 @@ class RazerChromaManager:
                                         sent_any = True
                                 last_hid_write_time = time.perf_counter()
                                 if getattr(dev, "has_scroll_wheel", False):
-                                    time.sleep(0.0012)
+                                    _spin_wait(0.0008)
                                     if not self.running or not self.enabled:
                                         break
                                     buf_sw[1:] = _create_razer_report(0x0F, 0x02, 0x09, [0x01, 0x01, 0x01, 0x00, 0x00, 0x01, m_col[0], m_col[1], m_col[2]], txn=m_txn)
@@ -1280,9 +1301,10 @@ class RazerChromaManager:
                                 with d_lock:
                                     if not self.running or not self.enabled:
                                         break
-                                    # Wait >=0.8ms after prior frame so Ornata V2 USB controller never drops EFFECT_NONE as BUSY
-                                    time.sleep(0.0008)
+                                    # Wait >=1.2ms after prior frame so Ornata V2 USB controller never drops EFFECT_NONE as BUSY
+                                    _spin_wait(0.0012)
                                     self.hid.HidD_SetFeature(dev.handle, cbuf_kbd_off, 91)
+                                    _spin_wait(0.0008)
                                 was_kbd_blackout = True
                                 last_sent_row_bytes = [None] * 6
                         else:
@@ -1306,11 +1328,11 @@ class RazerChromaManager:
                                         self.hid.HidD_SetFeature(dev.handle, cbuf_rows[r], 91)
                                         last_sent_row_bytes[r] = r_bytes
                                         self.kbd_packet_count += 1
-                                        time.sleep(0.0006)
+                                        _spin_wait(0.00075)
                                     if self.running and self.enabled:
                                         self.hid.HidD_SetFeature(dev.handle, cbuf_draw, 91)
                                         self.kbd_packet_count += 1
-                                        time.sleep(0.0006)
+                                        _spin_wait(0.0014)
                     except Exception:
                         pass
 

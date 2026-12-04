@@ -92,6 +92,7 @@ class BeatDetector:
         self.prev_total_energy = 0.0
         self.prev_melodic_spec = None
         self.prev_raw_rms = 0.0
+        self.slow_inst_energy = 0.0
 
         # Beat detection cooldowns
         self.last_kick_time = 0.0
@@ -334,6 +335,7 @@ class BeatDetector:
             self.prev_total_energy = 0.0
             self.prev_melodic_spec = None
             self.prev_raw_rms = 0.0
+            self.slow_inst_energy = 0.0
             self.sub_flux_history.append(0.0)
             self.kick_flux_history.append(0.0)
             self.kick_energy_history.append(0.0)
@@ -486,8 +488,20 @@ class BeatDetector:
         raw_surge = (raw_rms > max(0.015, self.prev_raw_rms * 1.40))
         self.prev_raw_rms = raw_rms
 
-        melodic_energy = curr_mid * 0.85 + curr_high * 0.55
-        melodic_flux = mid_flux * 0.85 + high_flux * 0.55 + bin_mel_flux * 1.60 + (0.045 if (raw_surge and curr_mid > 0.030) else 0.0)
+        inst_energy = curr_mid * 0.85 + curr_high * 0.50 + curr_bass * 0.45
+        if self.slow_inst_energy <= 0.0:
+            self.slow_inst_energy = inst_energy
+        inst_swell = max(0.0, inst_energy - self.slow_inst_energy)
+        self.slow_inst_energy = self.slow_inst_energy * 0.86 + inst_energy * 0.14
+
+        melodic_energy = curr_mid * 0.85 + curr_high * 0.55 + curr_bass * 0.35
+        melodic_flux = (
+            mid_flux * 0.85
+            + high_flux * 0.55
+            + bin_mel_flux * 1.60
+            + inst_swell * 0.85
+            + (0.045 if (raw_surge and (curr_mid > 0.020 or inst_energy > 0.050)) else 0.0)
+        )
 
         self.sub_flux_history.append(sub_flux)
         self.sub_energy_history.append(curr_sub_bass)
@@ -676,10 +690,10 @@ class BeatDetector:
         if is_c3_active and not is_kick_beat:
             sustain_cd = max(0.32, min(0.60, beat_period)) if eff_bpm > 45.0 else 0.36
             heavy_bass_sustain = (
-                curr_sub_bass > 0.22
-                and curr_sub_bass > curr_mid * 1.35
+                curr_sub_bass > 0.24
+                and curr_sub_bass > curr_mid * 1.45
                 and self.sub_bass_level > 0.65
-                and raw_rms > 0.03
+                and raw_rms > 0.10
             )
             if heavy_bass_sustain and (now - self.last_kick_time >= sustain_cd):
                 is_808 = True
@@ -812,13 +826,15 @@ class BeatDetector:
             mel_mean = float(np.mean(self.melodic_flux_history))
             mel_std = float(np.std(self.melodic_flux_history))
             sens = max(0.25, float(self.user_sensitivity))
-            mel_thresh = max(0.018, mel_med * 2.2, mel_mean + (0.85 / sens) * mel_std)
+            mel_thresh = max(0.014, mel_med * 2.1, mel_mean + (0.80 / sens) * mel_std)
             mel_cd = max(0.22, min(0.42, beat_period * 0.55)) if eff_bpm > 45.0 else 0.24
-            has_mid_instrument_body = (curr_mid > 0.030) and ((mid_flux > 0.012) or (bin_mel_flux > 0.012) or raw_surge) and (melodic_energy > curr_sub_bass * 1.10)
+            has_mid_instrument_body = (curr_mid > 0.020 or curr_bass > 0.055) and (
+                (mid_flux > 0.010) or (bin_mel_flux > 0.010) or (inst_swell > 0.014) or raw_surge
+            )
             if (
                 has_mid_instrument_body
                 and melodic_flux > mel_thresh
-                and melodic_energy > 0.055
+                and melodic_energy > 0.038
                 and (now - self.last_melodic_time >= mel_cd)
             ):
                 is_melodic_beat = True

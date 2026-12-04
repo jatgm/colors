@@ -335,5 +335,26 @@ class TestEngine3Colors30(unittest.TestCase):
         self.assertEqual(len(eng.shockwaves), 0)
 
 
+        # Lush warm R&B bass+synth chord swell (e.g. Toronto 2014 intro: sub+bass present with warm mid chords, no drums)
+        t = np.linspace(0, CHUNK_SIZE / SAMPLE_RATE, CHUNK_SIZE, endpoint=False)
+        bd2 = BeatDetector(sample_rate=SAMPLE_RATE, chunk_size=CHUNK_SIZE)
+        bd2.set_engine_mode("colors3.0")
+        bd2.last_drum_time = 0.0
+        pad_low = (np.sin(2 * np.pi * 85.0 * t) * 0.06 + np.sin(2 * np.pi * 330.0 * t) * 0.05).astype(np.float32)
+        for _ in range(10):
+            bd2.process_audio(pad_low)
+        swell_hit = False
+        for step_mul in (0.12, 0.22, 0.34, 0.45):
+            pad_swell = (
+                np.sin(2 * np.pi * 85.0 * t) * (step_mul * 0.9)
+                + np.sin(2 * np.pi * 330.0 * t) * step_mul
+                + np.sin(2 * np.pi * 440.0 * t) * (step_mul * 0.6)
+            ).astype(np.float32)
+            r_sw = bd2.process_audio(pad_swell)
+            if r_sw["is_melodic"]:
+                swell_hit = True
+        self.assertTrue(swell_hit, "Expected warm bass+chord intro swell without drums to trigger melodic detection")
+
+
 if __name__ == "__main__":
     unittest.main()

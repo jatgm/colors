@@ -670,8 +670,8 @@ class VisualizerEngine:
 
         # True blackout across all peripherals if audio is silent (< 0.02) or media playback is paused/stopped
         if self.is_audio_silent or self.is_paused or (self.music_energy < 0.02 and self.kick_intensity < 0.01):
-            is_strobe_mode = not (self.safe_mode or self.mode == MODE_SMOOTH_PULSE or self.mode == MODE_ALBUM_ART)
-            return (0, 0, 0), (0, 0, 0), is_strobe_mode
+            keep_smooth_blackout = self.safe_mode or self.mode == MODE_SMOOTH_PULSE or (self.mode == MODE_ALBUM_ART and not self.is_colors_3_0_active())
+            return (0, 0, 0), (0, 0, 0), (not keep_smooth_blackout)
 
         is_strobe = not (self.safe_mode or self.mode == MODE_SMOOTH_PULSE)
         if not is_strobe:
@@ -723,8 +723,13 @@ class VisualizerEngine:
 
             return col_left, col_right, True
 
-        # In Album Art mode or Spectrum mode, preserve the vibrant ambient glow between beat flashes
-        # so physical keyboard, mouse, room lights, and PC lighting remain synchronized and illuminated
+        # In Album Art mode with colors3.0: mirror exact screen blackout/decay (no unboosted glow or False strobe override)
+        if self.mode == MODE_ALBUM_ART and self.is_colors_3_0_active() and not self.overdrive_mode:
+            if self.last_eff_intensity_0 > 0.02 and (max(self.last_render_rgb_0) > 0 or max(self.last_render_rgb_1) > 0):
+                return self.last_render_rgb_0, self.last_render_rgb_1, True
+            return (0, 0, 0), (0, 0, 0), True
+
+        # In Album Art mode (colors2.0) or Spectrum mode, preserve ambient glow between beat flashes
         if self.mode in (MODE_ALBUM_ART, MODE_SPECTRUM):
             return self.last_render_rgb_0, self.last_render_rgb_1, False
 

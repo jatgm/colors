@@ -186,18 +186,16 @@ class KeyboardMatrixEngine:
             self.matrix[:, :] = solid_rgb
             return self.matrix, False
 
-        # 1b. Immediate pitch-black lock: if everything else (screen & audio) is black, kill lingering ripples/glow
+        # 1b. Immediate pitch-black lock: if main screen or audio is off/black, kill lingering ripples/glow
         if vis_state is not None:
             is_silent_or_paused = bool(vis_state.get("is_audio_silent") or vis_state.get("is_paused"))
-            screen_finished = bool(
+            screen_dark = bool(
                 max(col_left) == 0
                 and max(col_right) == 0
                 and vis_state.get("burst_remaining", 0) <= 0
-                and float(vis_state.get("kick_intensity", 0.0)) <= 0.015
-                and float(vis_state.get("snare_intensity", 0.0)) <= 0.015
-                and float(vis_state.get("strobe_alpha", 0.0)) <= 0.015
+                and float(vis_state.get("strobe_alpha", 0.0)) <= 0.02
             )
-            if is_silent_or_paused or screen_finished:
+            if is_silent_or_paused or screen_dark:
                 self.shockwaves.clear()
                 self.snare_intensity = 0.0
                 self.sparkles.clear()
@@ -913,7 +911,7 @@ class RazerChromaManager:
         """Color booster for physical Razer RGB LEDs during smooth rave modes."""
         r, g, b = rgb
         max_c = max(r, g, b)
-        if max_c <= 4:
+        if max_c <= 8:
             return (0, 0, 0)
         if max_c < 18:
             target_max = int(max_c * (60.0 / 18.0))
@@ -1218,6 +1216,8 @@ class RazerChromaManager:
 
             try:
                 item = self.color_queue.get(timeout=0.010)
+                while not self.color_queue.empty():
+                    item = self.color_queue.get_nowait()
             except queue.Empty:
                 # Periodic keep-alive refresh during prolonged blackout (every 1.5s)
                 now_t = time.time()
@@ -1243,7 +1243,8 @@ class RazerChromaManager:
                 c_left, c_right, strobe_cut = item[:3]
                 audio_state, is_dual, vis_state = None, False, None
 
-            if strobe_cut:
+            is_c3_vis = bool(vis_state and (vis_state.get("engine") == "colors3.0" or vis_state.get("mode") == "colors3.0"))
+            if strobe_cut or is_c3_vis:
                 b_left, b_right = c_left, c_right
             else:
                 # Smooth rave pulsing mode (Safe Mode or Smooth Rave Pulse)
@@ -1279,6 +1280,18 @@ class RazerChromaManager:
                                 with d_lock:
                                     if not self.running or not self.enabled:
                                         break
+                                    # Zero custom frame rows before EFFECT_NONE so Ornata V2 firmware holds zero PWM residue
+                                    zero_row = b"\x00" * 66
+                                    for r in range(6):
+                                        if last_sent_row_bytes[r] != zero_row:
+                                            buf_r = row_bufs[r]
+                                            buf_r[14:80] = zero_row
+                                            crc = 0
+                                            for i in range(3, 89):
+                                                crc ^= buf_r[i]
+                                            buf_r[89] = crc
+                                            self.hid.HidD_SetFeature(dev.handle, cbuf_rows[r], 91)
+                                    self.hid.HidD_SetFeature(dev.handle, cbuf_draw, 91)
                                     self.hid.HidD_SetFeature(dev.handle, cbuf_kbd_off, 91)
                                 was_kbd_blackout = True
                                 last_sent_row_bytes = [None] * 6

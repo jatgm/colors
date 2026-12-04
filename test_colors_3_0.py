@@ -303,6 +303,37 @@ class TestEngine3Colors30(unittest.TestCase):
         res_bpm = bd.process_audio(soft_tail)
         self.assertAlmostEqual(res_bpm["engine_brain"]["drum_window_sec"], (60.0 / 150.0) * 2.5, places=3)
 
+    def test_colors_3_0_album_art_peripheral_blackout_lock_and_no_boost(self):
+        from razer_chroma import KeyboardMatrixEngine
+
+        vis = VisualizerEngine(1280, 720)
+        vis.set_engine(MODE_COLORS_3_0)
+        vis.set_mode("[ALBUM] Cover Art Sync")
+        vis.is_audio_silent = False
+        vis.is_paused = False
+        vis.music_energy = 0.4
+        vis.peripheral_flash_until = 0.0
+        vis.last_render_rgb_0 = (0, 0, 0)
+        vis.last_render_rgb_1 = (0, 0, 0)
+        vis.last_eff_intensity_0 = 0.0
+
+        # Between hits in Engine 3 Album Art: returns exact (0,0,0), strobe_cut=True (never False boost)
+        c_l, c_r, is_strobe = vis.get_peripheral_colors()
+        self.assertEqual((c_l, c_r), ((0, 0, 0), (0, 0, 0)))
+        self.assertTrue(is_strobe)
+
+        # KeyboardMatrixEngine cuts ripples IMMEDIATELY when screen strobe_alpha <= 0.02 even if kick_intensity lags
+        eng = KeyboardMatrixEngine()
+        vis_hit = {"engine": MODE_COLORS_3_0, "mode": "[ALBUM] Cover Art Sync", "kick_intensity": 0.9, "strobe_alpha": 0.9, "burst_remaining": 0}
+        eng.generate_matrix(0.016, (255, 0, 0), (255, 0, 0), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis_hit)
+        self.assertGreater(len(eng.shockwaves), 0)
+
+        vis_screen_off = {"engine": MODE_COLORS_3_0, "mode": "[ALBUM] Cover Art Sync", "kick_intensity": 0.25, "strobe_alpha": 0.0, "burst_remaining": 0}
+        mat, is_black = eng.generate_matrix(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={}, vis_state=vis_screen_off)
+        self.assertTrue(is_black)
+        self.assertEqual(mat.max(), 0)
+        self.assertEqual(len(eng.shockwaves), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

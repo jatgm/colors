@@ -17,9 +17,11 @@ import asyncio
 import datetime
 import hashlib
 import json
+import re
 import subprocess
 import urllib.parse
 import urllib.request
+from difflib import SequenceMatcher
 from typing import List, Tuple, Optional, Dict, Any
 import numpy as np
 import pygame
@@ -36,31 +38,188 @@ DEFAULT_ALBUM_PALETTE: List[Tuple[int, int, int]] = [
 ]
 
 
-def fetch_track_bpm_metadata(title: str, artist: str, timeout: float = 3.5) -> Tuple[float, str, str]:
+_EDITION_PAREN_RE = re.compile(
+    r"\s*[\(\[](?:feat\.?|ft\.?|featuring|with|bonus|deluxe|remaster(?:ed)?|explicit|clean|album version|radio edit|single version)[^\)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+_EDITION_DASH_RE = re.compile(
+    r"\s*-\s*(?:remaster(?:ed)?(?:\s*\d{4})?|bonus\s+track|deluxe(?:\s+edition)?|single|explicit|clean).*$",
+    re.IGNORECASE,
+)
+_VARIANT_TAGS = (
+    "karaoke", "tribute", "instrumental", "8-bit", "lullaby",
+    "slowed", "sped up", "nightcore", "piano version", "epic version",
+    "cover", "acoustic", "live", "remix",
+)
+
+
+def _strip_edition(text: str) -> str:
+    s = _EDITION_PAREN_RE.sub("", text or "")
+    s = _EDITION_DASH_RE.sub("", s)
+    return " ".join(s.split()).strip()
+
+
+def _norm_meta(text: str) -> str:
+    s = re.sub(r"[^\w\s]", " ", (text or "").lower())
+    return " ".join(s.split())
+
+
+def _split_artists(artist_str: str) -> List[str]:
+    if not artist_str:
+        return []
+    parts = re.split(r"\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|;|\band\b|\bx\b)\s*", artist_str, flags=re.IGNORECASE)
+    return [p.strip() for p in parts if p and p.strip()]
+
+
+def _artist_matches(query_artist: str, cand_artists: List[str]) -> bool:
+    if not query_artist or not cand_artists:
+        return True
+    q_list = [_norm_meta(a) for a in _split_artists(query_artist) if _norm_meta(a)]
+    c_list = [_norm_meta(a) for a in cand_artists if _norm_meta(a)]
+    if not q_list or not c_list:
+        return True
+    for qa in q_list:
+        for ca in c_list:
+            if qa == ca or qa in ca or ca in qa:
+                return True
+            if SequenceMatcher(None, qa, ca).ratio() >= 0.82:
+                return True
+    return False
+
+
+def _score_bpm_candidate(
+    query_title: str,
+    query_artist: str,
+    query_album: str,
+    query_duration: float,
+    cand_title: Optional[str],
+    cand_artists: List[str],
+    cand_albums: List[str],
+    cand_duration: float,
+) -> float:
+    """Return match score (>= 0 valid, < 0 reject) validating title, artist, album, and duration."""
+    score = 0.0
+    qt_full = _norm_meta(query_title)
+    qt_base = _norm_meta(_strip_edition(query_title))
+
+    if cand_artists and query_artist:
+        if not _artist_matches(query_artist, cand_artists):
+            return -100.0
+        primary_q = _norm_meta(_split_artists(query_artist)[0]) if _split_artists(query_artist) else _norm_meta(query_artist)
+        if any(_norm_meta(ca) == primary_q for ca in cand_artists):
+            score += 40.0
+        else:
+            score += 22.0
+
+    if cand_title is not None and qt_base:
+        ct_full = _norm_meta(cand_title)
+        ct_base = _norm_meta(_strip_edition(cand_title))
+        # Reject spurious covers/remixes/karaoke unless the playing song has that tag
+        for tag in _VARIANT_TAGS:
+            if tag in ct_full and tag not in qt_full:
+                return -100.0
+        if ct_full == qt_full or ct_base == qt_base:
+            score += 50.0
+        else:
+            sim = max(
+                SequenceMatcher(None, qt_base, ct_base).ratio(),
+                SequenceMatcher(None, qt_full, ct_full).ratio(),
+            )
+            if sim < 0.72 and qt_base not in ct_base and ct_base not in qt_base:
+                return -100.0
+            score += sim * 35.0
+
+    if query_album and cand_albums:
+        qa_base = _norm_meta(_strip_edition(query_album))
+        best_alb = 0.0
+        for ca in cand_albums:
+            ca_base = _norm_meta(_strip_edition(ca))
+            if not ca_base:
+                continue
+            if ca_base == qa_base or qa_base in ca_base or ca_base in qa_base:
+                best_alb = 1.0
+                break
+            best_alb = max(best_alb, SequenceMatcher(None, qa_base, ca_base).ratio())
+        if best_alb >= 0.85:
+            score += 45.0
+        elif best_alb >= 0.60:
+            score += 15.0
+        else:
+            score -= 10.0
+
+    if query_duration > 10.0 and cand_duration > 10.0:
+        diff = abs(query_duration - cand_duration)
+        if diff <= 6.0:
+            score += 30.0
+        elif diff <= 15.0:
+            score += 15.0
+        elif diff > 45.0:
+            return -100.0
+
+    return score
+
+
+def fetch_track_bpm_metadata(
+    title: str,
+    artist: str,
+    timeout: float = 3.5,
+    album: str = "",
+    duration: float = 0.0,
+) -> Tuple[float, str, str]:
     """Query public zero-key APIs (AcousticBrainz/MusicBrainz, Deezer) for track BPM & key.
+    Verifies artist, title, album, and track length to avoid wrong-song BPMs.
     Returns (bpm, source_label, key_str). Returns (0.0, '', '') on miss/offline.
     """
     clean_title = (title or "").strip()
     clean_artist = (artist or "").strip()
+    clean_album = (album or "").strip()
     if not clean_title:
         return 0.0, "", ""
 
+    base_title = _strip_edition(clean_title) or clean_title
+    artists_split = _split_artists(clean_artist)
+    primary_artist = artists_split[0] if artists_split else clean_artist
     headers = {"User-Agent": "colors-visualizer/3.0 (https://github.com/jatgm/colors)"}
 
     # 1. MusicBrainz -> AcousticBrainz low-level rhythm + tonal metadata
     try:
-        q_terms = [f'recording:"{clean_title}"']
-        if clean_artist:
-            q_terms.append(f'artist:"{clean_artist}"')
+        safe_t = base_title.replace('"', "")
+        q_terms = [f'recording:"{safe_t}"']
+        if primary_artist:
+            safe_a = primary_artist.replace('"', "")
+            q_terms.append(f'artist:"{safe_a}"')
         mb_query = urllib.parse.quote(" AND ".join(q_terms))
-        mb_url = f"https://musicbrainz.org/ws/2/recording/?query={mb_query}&limit=3&fmt=json"
+        mb_url = f"https://musicbrainz.org/ws/2/recording/?query={mb_query}&limit=8&fmt=json"
         req = urllib.request.Request(mb_url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             mb_data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        for rec in mb_data.get("recordings", [])[:3]:
+
+        mb_candidates = []
+        for idx, rec in enumerate(mb_data.get("recordings", [])[:8]):
             mbid = rec.get("id")
             if not mbid:
                 continue
+            cand_artists = [
+                str(ac.get("name") or ac.get("artist", {}).get("name", ""))
+                for ac in (rec.get("artist-credit") or [])
+                if isinstance(ac, dict)
+            ]
+            cand_artists = [a for a in cand_artists if a]
+            cand_albums = [
+                str(rel.get("title", ""))
+                for rel in (rec.get("releases") or [])
+                if isinstance(rel, dict) and rel.get("title")
+            ]
+            cand_dur = float(rec.get("length", 0.0) or 0.0) / 1000.0
+            sc = _score_bpm_candidate(
+                clean_title, clean_artist, clean_album, float(duration or 0.0),
+                rec.get("title"), cand_artists, cand_albums, cand_dur,
+            )
+            if sc >= 0.0:
+                mb_candidates.append((sc, -idx, mbid))
+
+        mb_candidates.sort(reverse=True)
+        for _, _, mbid in mb_candidates[:4]:
             try:
                 ab_url = f"https://acousticbrainz.org/api/v1/{mbid}/low-level"
                 ab_req = urllib.request.Request(ab_url, headers=headers)
@@ -76,28 +235,64 @@ def fetch_track_bpm_metadata(title: str, artist: str, timeout: float = 3.5) -> T
     except Exception:
         pass
 
-    # 2. Deezer Public Search -> Track Metadata fallback
-    try:
-        dz_query = urllib.parse.quote(f"{clean_artist} {clean_title}".strip())
-        dz_url = f"https://api.deezer.com/search?q={dz_query}&limit=3"
-        req = urllib.request.Request(dz_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            dz_data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        for item in dz_data.get("data", [])[:3]:
-            tid = item.get("id")
-            if not tid:
-                continue
-            try:
-                t_req = urllib.request.Request(f"https://api.deezer.com/track/{tid}", headers=headers)
-                with urllib.request.urlopen(t_req, timeout=min(3.0, timeout)) as t_resp:
-                    t_data = json.loads(t_resp.read().decode("utf-8", errors="ignore"))
-                bpm_val = float(t_data.get("bpm", 0.0) or 0.0)
-                if 45.0 <= bpm_val <= 220.0:
-                    return bpm_val, "Deezer", ""
-            except Exception:
-                continue
-    except Exception:
-        pass
+    # 2. Deezer Public Search -> Verified Track Metadata fallback
+    dz_queries = []
+    if primary_artist:
+        safe_da = primary_artist.replace('"', "")
+        safe_dt = base_title.replace('"', "")
+        dz_queries.append(f'artist:"{safe_da}" track:"{safe_dt}"')
+        dz_queries.append(f"{primary_artist} {base_title}".strip())
+    else:
+        dz_queries.append(base_title)
+
+    seen_tids = set()
+    for dq in dz_queries:
+        try:
+            dz_query = urllib.parse.quote(dq)
+            dz_url = f"https://api.deezer.com/search?q={dz_query}&limit=10"
+            req = urllib.request.Request(dz_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                dz_data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+
+            dz_candidates = []
+            for idx, item in enumerate(dz_data.get("data", [])[:10]):
+                tid = item.get("id")
+                if not tid or tid in seen_tids:
+                    continue
+                seen_tids.add(tid)
+                art_obj = item.get("artist") if isinstance(item.get("artist"), dict) else {}
+                alb_obj = item.get("album") if isinstance(item.get("album"), dict) else {}
+                cand_artists = [str(art_obj.get("name"))] if art_obj.get("name") else []
+                cand_albums = [str(alb_obj.get("title"))] if alb_obj.get("title") else []
+                cand_dur = float(item.get("duration", 0.0) or 0.0)
+                sc = _score_bpm_candidate(
+                    clean_title, clean_artist, clean_album, float(duration or 0.0),
+                    item.get("title"), cand_artists, cand_albums, cand_dur,
+                )
+                if sc >= 0.0:
+                    dz_candidates.append((sc, -idx, tid))
+
+            dz_candidates.sort(reverse=True)
+            for _, _, tid in dz_candidates[:6]:
+                try:
+                    t_req = urllib.request.Request(f"https://api.deezer.com/track/{tid}", headers=headers)
+                    with urllib.request.urlopen(t_req, timeout=min(3.0, timeout)) as t_resp:
+                        t_data = json.loads(t_resp.read().decode("utf-8", errors="ignore"))
+                    bpm_val = float(t_data.get("bpm", 0.0) or 0.0)
+                    if 45.0 <= bpm_val <= 220.0:
+                        t_art = [str(t_data["artist"]["name"])] if isinstance(t_data.get("artist"), dict) and t_data["artist"].get("name") else []
+                        t_alb = [str(t_data["album"]["title"])] if isinstance(t_data.get("album"), dict) and t_data["album"].get("title") else []
+                        t_dur = float(t_data.get("duration", 0.0) or 0.0)
+                        t_sc = _score_bpm_candidate(
+                            clean_title, clean_artist, clean_album, float(duration or 0.0),
+                            t_data.get("title"), t_art, t_alb, t_dur,
+                        )
+                        if t_sc >= 0.0:
+                            return bpm_val, "Deezer", ""
+                except Exception:
+                    continue
+        except Exception:
+            continue
 
     return 0.0, "", ""
 
@@ -508,7 +703,7 @@ class MediaArtManager:
                 "track_key": self.track_key,
             }
 
-    def _schedule_bpm_lookup(self, track_id: str, title: str, artist: str):
+    def _schedule_bpm_lookup(self, track_id: str, title: str, artist: str, album: str = "", duration: float = 0.0):
         """Kick off a non-blocking background API BPM lookup when active track changes."""
         if not track_id or not title:
             with self.lock:
@@ -532,7 +727,7 @@ class MediaArtManager:
         def _worker():
             res = (0.0, "", "")
             try:
-                res = fetch_track_bpm_metadata(title, artist)
+                res = fetch_track_bpm_metadata(title, artist, album=album, duration=duration)
             except Exception:
                 res = (0.0, "", "")
             with self.lock:
@@ -540,7 +735,7 @@ class MediaArtManager:
                 self._bpm_cache[track_id] = res
                 # Apply only if same track is still playing
                 cur_id_win = f"{self.artist} - {self.title} ({self.album})"
-                cur_id_mac = f"{self.artist.strip().lower()} - {self.title.strip().lower()}"
+                cur_id_mac = f"{self.artist.strip().lower()} - {self.title.strip().lower()} ({self.album.strip().lower()})"
                 if track_id in (cur_id_win, cur_id_mac) or (title == self.title and artist == self.artist):
                     self.track_bpm, self.track_bpm_source, self.track_key = res
 
@@ -712,7 +907,7 @@ return "NONE"
 
                     is_playing = (state_str.lower() == "playing")
                     is_paused = (state_str.lower() in ("paused", "stopped"))
-                    track_id = f"{artist.strip().lower()} - {title.strip().lower()}"
+                    track_id = f"{artist.strip().lower()} - {title.strip().lower()} ({album.strip().lower()})"
                     track_changed = (track_id != last_track_id)
                     status_str = f"Paused: {title}" if (is_paused and title) else (f"Playing: {title}" if title else "Ready")
 
@@ -730,7 +925,7 @@ return "NONE"
 
                     if track_changed:
                         last_track_id = track_id
-                        self._schedule_bpm_lookup(track_id, title, artist)
+                        self._schedule_bpm_lookup(track_id, title, artist, album=album, duration=cur_dur)
                         with self.lock:
                             if track_id in self._waveform_cache:
                                 self.current_waveform = self._waveform_cache[track_id].copy()
@@ -984,7 +1179,7 @@ return "NONE"
             # If track changed or thumbnail not yet extracted for current track
             track_changed = (track_id != self._last_processed_id)
             if track_changed:
-                self._schedule_bpm_lookup(track_id, title, artist)
+                self._schedule_bpm_lookup(track_id, title, artist, album=album, duration=cur_dur)
                 with self.lock:
                     # Switch waveform contour to cached or generate authentic contour
                     if track_id in self._waveform_cache:

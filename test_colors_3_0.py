@@ -230,6 +230,86 @@ class TestEngine3Colors30(unittest.TestCase):
         self.assertAlmostEqual(bpm2, 140.0, places=1)
         self.assertEqual(src2, "Deezer")
 
+    def test_fetch_track_bpm_metadata_rejects_wrong_artist_cover_and_prefers_album(self):
+        def fake_urlopen_strict(req, timeout=3.5):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "musicbrainz.org" in url:
+                return _FakeHttpResponse({"recordings": []})
+            if "api.deezer.com/search" in url:
+                return _FakeHttpResponse({
+                    "data": [
+                        {
+                            "id": 111,
+                            "title": "Kanye West (Runaway) [Epic Version]",
+                            "artist": {"name": "TM."},
+                            "album": {"title": "Kanye West (Runaway) [Epic Version]"},
+                            "duration": 220,
+                        },
+                        {
+                            "id": 222,
+                            "title": "Runaway",
+                            "artist": {"name": "Kanye West"},
+                            "album": {"title": "Wrong Compilation"},
+                            "duration": 548,
+                        },
+                        {
+                            "id": 333,
+                            "title": "Runaway (Album Version)",
+                            "artist": {"name": "Kanye West"},
+                            "album": {"title": "My Beautiful Dark Twisted Fantasy"},
+                            "duration": 548,
+                        },
+                    ]
+                })
+            if "api.deezer.com/track/111" in url:
+                raise AssertionError("Should never query track details for mismatched cover artist")
+            if "api.deezer.com/track/333" in url:
+                return _FakeHttpResponse({
+                    "bpm": 173.7,
+                    "title": "Runaway (Album Version)",
+                    "artist": {"name": "Kanye West"},
+                    "album": {"title": "My Beautiful Dark Twisted Fantasy"},
+                    "duration": 548,
+                })
+            if "api.deezer.com/track/222" in url:
+                return _FakeHttpResponse({"bpm": 99.0})
+            raise RuntimeError("unexpected url")
+
+        with patch("media_sync.urllib.request.urlopen", side_effect=fake_urlopen_strict):
+            bpm, src, _ = fetch_track_bpm_metadata(
+                "Runaway",
+                "Kanye West, Pusha T",
+                album="My Beautiful Dark Twisted Fantasy",
+                duration=548.0,
+            )
+        self.assertAlmostEqual(bpm, 173.7, places=1)
+        self.assertEqual(src, "Deezer")
+
+        # When only a mismatched cover/artist is returned, return (0.0, '', '') instead of wrong BPM
+        def fake_urlopen_all_wrong(req, timeout=3.5):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "musicbrainz.org" in url:
+                return _FakeHttpResponse({"recordings": []})
+            if "api.deezer.com/search" in url:
+                return _FakeHttpResponse({
+                    "data": [{
+                        "id": 444,
+                        "title": "Leaving Toronto",
+                        "artist": {"name": "Mustafa"},
+                        "album": {"title": "Dunya"},
+                        "duration": 248,
+                    }]
+                })
+            if "api.deezer.com/track/444" in url:
+                return _FakeHttpResponse({"bpm": 118.0})
+            raise RuntimeError("unexpected url")
+
+        with patch("media_sync.urllib.request.urlopen", side_effect=fake_urlopen_all_wrong):
+            bpm_miss, src_miss, _ = fetch_track_bpm_metadata(
+                "Toronto 2014", "Daniel Caesar, Mustafa", album="NEVER ENOUGH", duration=277.0
+            )
+        self.assertEqual((bpm_miss, src_miss), (0.0, ""))
+
     def test_hud_renders_colors_3_0_and_api_bpm(self):
         hud = HUD(1280, 720)
         vis = VisualizerEngine(1280, 720)

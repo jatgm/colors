@@ -127,6 +127,12 @@ class PopoutConsoleWindow:
             "solid_active": bool(getattr(visualizer, "solid_color_active", False)) if visualizer else False,
             "track_title": str(media_info.get("title", "") or "No Media Playing"),
             "track_artist": str(media_info.get("artist", "") or "Audio Standby"),
+            "track_album": str(media_info.get("album", "") or ""),
+            "palette_colors": [
+                [int(c[0]), int(c[1]), int(c[2])]
+                for c in (getattr(visualizer, "palette_colors", []) or [])[:5]
+                if isinstance(c, (tuple, list)) and len(c) >= 3
+            ],
             "bpm": float(a.get("bpm", 0.0) or 0.0),
             "api_bpm": float(a.get("api_bpm", 0.0) or 0.0),
             "bpm_source": str(a.get("bpm_source", "AUDIO")),
@@ -312,70 +318,131 @@ class PopoutConsoleWindow:
                 pass
 
 
+def _mix_hex(hex_col, bg_rgb=(8, 12, 21), t=0.28):
+    try:
+        h = hex_col.lstrip("#")
+        r = int(int(h[0:2], 16) * t + bg_rgb[0] * (1.0 - t))
+        g = int(int(h[2:4], 16) * t + bg_rgb[1] * (1.0 - t))
+        b = int(int(h[4:6], 16) * t + bg_rgb[2] * (1.0 - t))
+        return f"#{max(0, min(255, r)):02x}{max(0, min(255, g)):02x}{max(0, min(255, b)):02x}"
+    except Exception:
+        return "#102838"
+
+
+_SPEC_PALETTE = [
+    "#a855f7", "#9d5cff", "#8b66ff", "#6e7bff",
+    "#3898ff", "#00b8ff", "#00d4ff", "#00e5ff",
+    "#00edc8", "#10eeaa", "#28ec8c", "#4ee874",
+    "#7be25e", "#a8dc4b", "#d4d43a", "#f2c630",
+    "#ffae32", "#ff903a", "#ff7248", "#ff565e",
+    "#ff447a", "#ff469b", "#f44ec2", "#db5ce8",
+]
+
+
 def _draw_worker_canvas(canvas, snap, hist):
     w = max(400, canvas.winfo_width())
-    h = max(180, canvas.winfo_height())
+    h = max(190, canvas.winfo_height())
 
     split_x = int(w * 0.62)
-    s_x0, s_x1 = 14, split_x - 12
+    s_x0, s_x1 = 16, split_x - 14
     s_w = max(20, s_x1 - s_x0)
-    up_top, up_bot = 22, int(h * 0.50)
-    hit_top, hit_bot = up_bot + 4, up_bot + 24
-    low_top, low_bot = hit_bot + 4, h - 12
+    up_top, up_bot = 28, int(h * 0.48)
+    hit_top, hit_bot = up_bot + 6, up_bot + 26
+    low_top, low_bot = hit_bot + 6, h - 14
 
-    r_x0, r_x1 = split_x + 12, w - 12
+    r_x0, r_x1 = split_x + 14, w - 16
     r_w = max(20, r_x1 - r_x0)
-    sp_top, sp_bot = 26, int(h * 0.56)
-    ch_top, ch_bot = sp_bot + 18, h - 22
+    sp_top, sp_bot = 30, int(h * 0.57)
+    ch_top, ch_bot = sp_bot + 20, h - 24
 
     cache = getattr(canvas, "_ui_cache", None)
     if cache is None or cache["size"] != (w, h):
         canvas.delete("all")
-        canvas.create_rectangle(6, 6, split_x - 4, h - 6, fill="#070b14", outline="#1a2c44")
-        canvas.create_rectangle(split_x + 4, 6, w - 6, h - 6, fill="#070b14", outline="#1a2c44")
-        canvas.create_text(s_x0, 12, text="FLUX (CYAN) / MELODIC (LIME) VS THRESHOLD (ORANGE)", fill="#70b8e8", font=("Consolas", 8), anchor="w")
-        canvas.create_rectangle(s_x0, hit_top, s_x1, hit_bot, outline="#1c2c40")
-        canvas.create_text(s_x0 + 4, (hit_top + hit_bot) // 2, text="HITS:", fill="#78a8d8", font=("Consolas", 7), anchor="w")
-        canvas.create_text(r_x0, 14, text="24-BAND SPECTRUM + 12-SEMITONE CHROMA", fill="#6ed0ff", font=("Consolas", 8), anchor="w")
+        # Card panels
+        canvas.create_rectangle(4, 4, split_x - 4, h - 4, fill="#080c15", outline="#162236")
+        canvas.create_rectangle(split_x + 4, 4, w - 4, h - 4, fill="#080c15", outline="#162236")
+
+        # Subtle horizontal gridlines on left scope
+        for frac in (0.25, 0.50, 0.75):
+            gy = up_top + int((up_bot - up_top) * frac)
+            canvas.create_line(s_x0, gy, s_x1, gy, fill="#0f1829", dash=(2, 4))
+            gy2 = low_top + int((low_bot - low_top) * frac)
+            canvas.create_line(s_x0, gy2, s_x1, gy2, fill="#0f1829", dash=(2, 4))
+
+        # Section headers & sleek legends
+        canvas.create_text(s_x0, 14, text="TRANSIENT FLUX & FLASH ENVELOPE", fill="#9cb5d4", font=("Segoe UI", 8, "bold"), anchor="w")
+        lx = s_x1
+        for leg_txt, leg_col in (("THRESH", "#ff9a38"), ("MELODIC", "#3effa8"), ("KICK/BASS", "#00e5ff")):
+            canvas.create_text(lx, 14, text=leg_txt, fill="#7c96b8", font=("Segoe UI", 7, "bold"), anchor="e")
+            lx -= len(leg_txt) * 6 + 6
+            canvas.create_oval(lx - 6, 11, lx, 17, fill=leg_col, outline="")
+            lx -= 12
+
+        # Hits lane
+        canvas.create_rectangle(s_x0, hit_top, s_x1, hit_bot, fill="#0b111e", outline="#17243a")
+        canvas.create_text(s_x0 + 6, (hit_top + hit_bot) // 2, text="HITS", fill="#5f7c9e", font=("Segoe UI", 7, "bold"), anchor="w")
+
+        # Right panel header & divider
+        canvas.create_text(r_x0, 14, text="SPECTRUM & KEY HARMONY", fill="#9cb5d4", font=("Segoe UI", 8, "bold"), anchor="w")
+        key_pill_bg = canvas.create_rectangle(r_x1 - 58, 7, r_x1, 22, fill="#102924", outline="#1d4d42")
+        key_pill_txt = canvas.create_text(r_x1 - 29, 14, text="KEY: C", fill="#3effc0", font=("Segoe UI", 7, "bold"))
+        canvas.create_line(r_x0, sp_bot + 8, r_x1, sp_bot + 8, fill="#131e30")
 
         grid_lines = [
-            [canvas.create_line(0, 0, 0, 0, fill="#123848", state="hidden"), "#123848", False, None]
+            [canvas.create_line(0, 0, 0, 0, fill="#12263c", state="hidden"), "#12263c", False, None]
             for _ in range(120)
         ]
 
-        line_th = canvas.create_line(0, 0, 0, 0, fill="#ff9224", width=1)
-        line_mf = canvas.create_line(0, 0, 0, 0, fill="#48ff98", width=1)
-        line_bf = canvas.create_line(0, 0, 0, 0, fill="#00f0ff", width=2)
-        line_out = canvas.create_line(0, 0, 0, 0, fill="#00f0ff", width=2)
+        poly_out = canvas.create_polygon(0, 0, 0, 0, fill="#0d2a38", stipple="gray25", outline="")
+        line_th = canvas.create_line(0, 0, 0, 0, fill="#ff9a38", width=1)
+        line_mf = canvas.create_line(0, 0, 0, 0, fill="#3effa8", width=1)
+        line_bf = canvas.create_line(0, 0, 0, 0, fill="#00e5ff", width=2)
+        line_out = canvas.create_line(0, 0, 0, 0, fill="#00e5ff", width=2)
+
+        # Output envelope live badge
+        out_badge_bg = canvas.create_rectangle(s_x0 + 2, low_top + 2, s_x0 + 114, low_top + 19, fill="#0d1422", outline="#1b2b44")
+        out_badge_dot = canvas.create_oval(s_x0 + 8, low_top + 7, s_x0 + 15, low_top + 14, fill="#00e5ff", outline="")
+        out_badge_txt = canvas.create_text(s_x0 + 20, low_top + 10, text="OUT 0% #00E5FF", fill="#b6cce6", font=("Consolas", 7, "bold"), anchor="w")
 
         bw = max(3, (r_w - 23 * 2) // 24)
         spec_rects = []
         for b in range(24):
             bx = r_x0 + b * (bw + 2)
-            col = "#b450ff" if b < 4 else ("#00dcff" if b < 9 else ("#28e68c" if b < 15 else ("#ffd728" if b < 20 else "#ff50d2")))
-            spec_rects.append([canvas.create_rectangle(bx, sp_bot, bx + bw, sp_bot, fill=col, outline=""), bx, bx + bw, -1])
+            col = _SPEC_PALETTE[b % len(_SPEC_PALETTE)]
+            canvas.create_rectangle(bx, sp_top, bx + bw, sp_bot, fill="#0c121e", outline="")
+            rid = canvas.create_rectangle(bx, sp_bot, bx + bw, sp_bot, fill=col, outline="")
+            cap_id = canvas.create_rectangle(bx, sp_bot - 2, bx + bw, sp_bot, fill="#d8ecff", outline="", state="hidden")
+            spec_rects.append([rid, cap_id, bx, bx + bw, -1, 0.0, -1, False])
 
         ch_w = max(8, (r_w - 11 * 3) // 12)
         chroma_items = []
         for p in range(12):
             cx = r_x0 + p * (ch_w + 3)
-            rect_id = canvas.create_rectangle(cx, ch_bot - 2, cx + ch_w, ch_bot, fill="#2a4c70", outline="")
-            txt_id = canvas.create_text(cx + ch_w // 2, h - 13, text=NOTE_NAMES[p], fill="#7090b0", font=("Consolas", 7))
-            chroma_items.append([rect_id, txt_id, cx, cx + ch_w, "#2a4c70", "#7090b0", -1])
+            canvas.create_rectangle(cx, ch_top, cx + ch_w, ch_bot, fill="#0c121f", outline="#141f32")
+            rect_id = canvas.create_rectangle(cx + 1, ch_bot - 2, cx + ch_w - 1, ch_bot, fill="#24405f", outline="")
+            txt_id = canvas.create_text(cx + ch_w // 2, h - 13, text=NOTE_NAMES[p], fill="#6b84a3", font=("Segoe UI", 7, "bold"))
+            chroma_items.append([rect_id, txt_id, cx + 1, cx + ch_w - 1, "#24405f", "#6b84a3", -1])
 
         hit_slots = []
         for _ in range(28):
             h_bg = canvas.create_rectangle(0, 0, 0, 0, fill="#00d278", outline="", state="hidden")
-            h_tx = canvas.create_text(0, 0, text="", fill="#08140c", font=("Consolas", 7, "bold"), state="hidden")
+            h_tx = canvas.create_text(0, 0, text="", fill="#07120c", font=("Segoe UI", 7, "bold"), state="hidden")
             hit_slots.append([h_bg, h_tx, "", "", False, None])
 
         cache = {
             "size": (w, h),
+            "poly_out": poly_out,
             "line_th": line_th,
             "line_mf": line_mf,
             "line_bf": line_bf,
             "line_out": line_out,
-            "out_color": "#00f0ff",
+            "out_color": "#00e5ff",
+            "out_fill": "#0d2a38",
+            "out_badge_dot": out_badge_dot,
+            "out_badge_txt": out_badge_txt,
+            "out_badge_str": "",
+            "key_pill_txt": key_pill_txt,
+            "key_pill_str": "KEY: C",
             "spec_rects": spec_rects,
             "chroma_items": chroma_items,
             "hit_slots": hit_slots,
@@ -404,7 +471,7 @@ def _draw_worker_canvas(canvas, snap, hist):
         for i, itm in enumerate(hist):
             xi = hx(i)
             if (itm["is_downbeat"] or itm["is_backbeat"]) and used_grids < len(grid_lines):
-                g_col = "#123848" if itm["is_downbeat"] else "#282414"
+                g_col = "#132c44" if itm["is_downbeat"] else "#262214"
                 slot = grid_lines[used_grids]
                 if slot[3] != xi:
                     canvas.coords(slot[0], xi, up_top, xi, low_bot)
@@ -424,20 +491,20 @@ def _draw_worker_canvas(canvas, snap, hist):
 
             badge = None
             if itm["is_drop"]:
-                badge = ("DROP", "#ff3838", "#ffffff")
+                badge = ("DROP", "#ff4252", "#ffffff")
             elif itm["is_kick"]:
-                badge = ("KICK", "#00d278", "#08140c")
+                badge = ("KICK", "#14e08a", "#05140d")
             elif itm["is_808"]:
-                badge = ("808", "#b84eff", "#ffffff")
+                badge = ("808", "#b96eff", "#ffffff")
             elif itm["is_snare"]:
-                badge = ("SNARE", "#f0c82c", "#141004")
+                badge = ("SNARE", "#ffd038", "#181204")
             elif itm["is_melodic"]:
-                badge = ("NOTE", "#28f0b8", "#041410")
-            if badge and xi >= hit_min_x and (xi - last_hit_x) >= 18 and used_hits < len(hit_slots):
+                badge = ("NOTE", "#2ef5c4", "#041612")
+            if badge and xi >= hit_min_x and (xi - last_hit_x) >= 20 and used_hits < len(hit_slots):
                 b_txt, b_bg, b_fg = badge
                 hs = hit_slots[used_hits]
                 if hs[5] != xi:
-                    canvas.coords(hs[0], xi - 16, hit_top + 2, xi + 16, hit_bot - 2)
+                    canvas.coords(hs[0], xi - 17, hit_top + 2, xi + 17, hit_bot - 2)
                     canvas.coords(hs[1], xi, (hit_top + hit_bot) // 2)
                     hs[5] = xi
                 if hs[2] != b_bg or not hs[4]:
@@ -457,11 +524,27 @@ def _draw_worker_canvas(canvas, snap, hist):
         if len(pts_bf) >= 4:
             canvas.coords(cache["line_bf"], *pts_bf)
         if len(pts_out) >= 4:
+            poly_pts = [pts_out[0], low_bot] + pts_out + [pts_out[-2], low_bot]
+            canvas.coords(cache["poly_out"], *poly_pts)
             canvas.coords(cache["line_out"], *pts_out)
             out_col = hist[-1]["color"]
             if cache["out_color"] != out_col:
+                fill_col = _mix_hex(out_col, (8, 12, 21), 0.34)
                 canvas.itemconfig(cache["line_out"], fill=out_col)
+                canvas.itemconfig(cache["poly_out"], fill=fill_col)
+                canvas.itemconfig(cache["out_badge_dot"], fill=out_col)
                 cache["out_color"] = out_col
+                cache["out_fill"] = fill_col
+
+    out_str = f"OUT {int(snap.get('eff_alpha', 0.0) * 100):3d}% {_rgb_hex(snap.get('cur_color', [0, 229, 255]))}"
+    if cache["out_badge_str"] != out_str:
+        canvas.itemconfig(cache["out_badge_txt"], text=out_str)
+        cache["out_badge_str"] = out_str
+
+    key_str = f"KEY: {snap.get('pitch_name', 'C')}"
+    if cache["key_pill_str"] != key_str:
+        canvas.itemconfig(cache["key_pill_txt"], text=key_str)
+        cache["key_pill_str"] = key_str
 
     for g_idx in range(used_grids, len(grid_lines)):
         slot = grid_lines[g_idx]
@@ -479,11 +562,30 @@ def _draw_worker_canvas(canvas, snap, hist):
     bars = snap["spectrum_bars"]
     sp_span = max(1, sp_bot - sp_top)
     for b, s_item in enumerate(cache["spec_rects"]):
-        rid, bx0, bx1, prev_bh = s_item
-        bh = int(min(1.0, max(0.0, bars[b])) * sp_span)
+        rid, cap_id, bx0, bx1, prev_bh, peak_val, prev_ph, cap_vis = s_item
+        lvl = min(1.0, max(0.0, bars[b]))
+        bh = int(lvl * sp_span)
+        if lvl >= peak_val:
+            peak_val = lvl
+        else:
+            peak_val = max(0.0, peak_val - 0.008)
+        s_item[5] = peak_val
+        ph = int(peak_val * sp_span)
+
         if bh != prev_bh:
             canvas.coords(rid, bx0, sp_bot - bh, bx1, sp_bot)
-            s_item[3] = bh
+            s_item[4] = bh
+
+        if ph > 3:
+            if not cap_vis:
+                canvas.itemconfig(cap_id, state="normal")
+                s_item[7] = True
+            if ph != prev_ph:
+                canvas.coords(cap_id, bx0, sp_bot - ph - 2, bx1, sp_bot - ph)
+                s_item[6] = ph
+        elif cap_vis:
+            canvas.itemconfig(cap_id, state="hidden")
+            s_item[7] = False
 
     chroma = snap["chroma"]
     top_p = snap["pitch_idx"]
@@ -493,8 +595,8 @@ def _draw_worker_canvas(canvas, snap, hist):
         rid, tid, cx0, cx1, prev_pc, prev_tc, prev_ch = item
         cval = min(1.0, max(0.0, chroma[p] * 3.0))
         ch_h = max(2, int(cval * ch_span))
-        p_col = "#00ffbe" if p == top_p else ("#ff6ee0" if p == sec_p else "#2a4c70")
-        t_col = "#ffffff" if p in (top_p, sec_p) else "#7090b0"
+        p_col = "#00f5b8" if p == top_p else ("#ff66c4" if p == sec_p else "#24405f")
+        t_col = "#ffffff" if p == top_p else ("#ffb8e6" if p == sec_p else "#6b84a3")
         if ch_h != prev_ch:
             canvas.coords(rid, cx0, ch_bot - ch_h, cx1, ch_bot)
             item[6] = ch_h
@@ -543,7 +645,7 @@ def _run_popout_worker():
             winmm_proc = None
     from display_manager import get_hwnd_refresh_rate, query_windows_displays
     import tkinter as tk
-    from tkinter import scrolledtext
+    from tkinter import ttk
 
     state = {
         "snapshot": None,
@@ -600,9 +702,46 @@ def _run_popout_worker():
 
     root = tk.Tk()
     root.title("colors - Console")
-    root.geometry("1220x780")
-    root.minsize(900, 600)
-    root.configure(bg="#080c14")
+    root.geometry("1260x820")
+    root.minsize(960, 640)
+    root.configure(bg="#060910")
+
+    # Apply sleek dark Windows 11 native title bar & custom neon ring window icon
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            dwmapi = ctypes.windll.dwmapi
+            user32 = ctypes.windll.user32
+            root.update_idletasks()
+            raw_hwnd = root.winfo_id()
+            top_hwnd = user32.GetParent(raw_hwnd) or raw_hwnd
+            dark_val = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(top_hwnd), 20, ctypes.byref(dark_val), 4)
+            cap_col = ctypes.c_int(0x00130C09)  # #090C13 in BGR
+            brd_col = ctypes.c_int(0x00302016)
+            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(top_hwnd), 35, ctypes.byref(cap_col), 4)
+            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(top_hwnd), 34, ctypes.byref(brd_col), 4)
+        except Exception:
+            pass
+
+    try:
+        ico = tk.PhotoImage(width=16, height=16)
+        for py in range(16):
+            row_cols = []
+            dx_y = (py - 7.5) ** 2
+            for px in range(16):
+                d2 = (px - 7.5) ** 2 + dx_y
+                if 20.0 <= d2 <= 46.0:
+                    row_cols.append("#00e5ff" if px < 8 else ("#b96eff" if py < 8 else "#ff46b0"))
+                elif d2 < 10.0:
+                    row_cols.append("#00f5b8")
+                else:
+                    row_cols.append("#080c15")
+            ico.put("{" + " ".join(row_cols) + "}", to=(0, py))
+        root.iconphoto(True, ico)
+        root._icon_ref = ico
+    except Exception:
+        pass
 
     def on_x():
         root.destroy()
@@ -632,32 +771,64 @@ def _run_popout_worker():
 
     root.protocol("WM_DELETE_WINDOW", on_x)
 
-    mono_hdr = ("Consolas", 11, "bold")
+    ui_hdr = ("Segoe UI", 11, "bold")
+    ui_sub = ("Segoe UI", 9, "bold")
+    ui_btn = ("Segoe UI", 8, "bold")
+    ui_lbl = ("Segoe UI", 8)
     mono_sub = ("Consolas", 9, "bold")
     mono_txt = ("Consolas", 9)
     mono_sm = ("Consolas", 8)
 
-    hdr = tk.Frame(root, bg="#0e1420", highlightbackground="#1c2a3e", highlightthickness=1)
-    hdr.pack(fill="x", padx=8, pady=(8, 4))
+    # 1. Studio Header Bar
+    hdr = tk.Frame(root, bg="#0b101b", highlightbackground="#162236", highlightthickness=1)
+    hdr.pack(fill="x", padx=10, pady=(10, 5))
 
-    tk.Label(hdr, text="colors - Live Console", fg="#e6f2ff", bg="#0e1420", font=mono_hdr).pack(side="left", padx=10, pady=6)
-    lbl_eng = tk.Label(hdr, text="[colors3.0]", fg="#00ffbe", bg="#0b2822", font=mono_sub, padx=8, pady=2)
+    orb_cv = tk.Canvas(hdr, width=18, height=18, bg="#0b101b", highlightthickness=0)
+    orb_cv.pack(side="left", padx=(10, 4), pady=8)
+    orb_dot = orb_cv.create_oval(3, 3, 15, 15, fill="#00e5ff", outline="#38f5ff", width=1)
+
+    track_col = tk.Frame(hdr, bg="#0b101b")
+    track_col.pack(side="left", padx=(2, 10), pady=5)
+    lbl_track = tk.Label(track_col, text="colors  •  Live Console", fg="#eff6ff", bg="#0b101b", font=ui_hdr, anchor="w")
+    lbl_track.pack(anchor="w")
+    lbl_artist = tk.Label(track_col, text="Audio Standby", fg="#7892b2", bg="#0b101b", font=ui_lbl, anchor="w")
+    lbl_artist.pack(anchor="w")
+
+    pal_fr = tk.Frame(hdr, bg="#0b101b")
+    pal_fr.pack(side="left", padx=6, pady=8)
+    pal_dots = []
+    for p_def in ("#00e5ff", "#ff46b0", "#b96eff", "#ffd038", "#00f5b8"):
+        pd = tk.Label(pal_fr, text=" ", bg=p_def, width=2, font=("Segoe UI", 5))
+        pd.pack(side="left", padx=1)
+        pal_dots.append(pd)
+
+    lbl_eng = tk.Label(hdr, text="colors3.0", fg="#00f5b8", bg="#0d2822", font=ui_btn, padx=9, pady=3)
     lbl_eng.pack(side="left", padx=6)
 
-    tk.Button(hdr, text="DOCK TO HUD", command=on_dock, fg="#00ffbe", bg="#0f2c26", activebackground="#16423a", relief="flat", font=mono_sm, padx=8).pack(side="right", padx=6, pady=5)
-    tk.Button(hdr, text="CLEAR", command=clear_logs, fg="#c8d8e8", bg="#162030", activebackground="#223048", relief="flat", font=mono_sm, padx=8).pack(side="right", padx=3, pady=5)
-    btn_pause = tk.Button(hdr, text="LIVE", command=toggle_pause, fg="#00ff88", bg="#0c2c1e", activebackground="#14442e", relief="flat", font=mono_sm, padx=8)
-    btn_pause.pack(side="right", padx=3, pady=5)
-    lbl_meta = tk.Label(hdr, text="BPM -- | VERSE | No Media", fg="#9ab8d8", bg="#0e1420", font=mono_txt, anchor="w")
-    lbl_meta.pack(side="left", fill="x", expand=True, padx=10)
+    lbl_bpm_badge = tk.Label(hdr, text="--.- BPM", fg="#d9ebff", bg="#121b2d", font=mono_sub, padx=9, pady=3)
+    lbl_bpm_badge.pack(side="left", padx=3)
 
-    thought_fr = tk.Frame(root, bg="#0b101b", highlightbackground="#1f314a", highlightthickness=1)
-    thought_fr.pack(fill="x", padx=8, pady=3)
+    lbl_sec_badge = tk.Label(hdr, text="VERSE  •  KEY C", fg="#9ab4d4", bg="#111828", font=ui_btn, padx=9, pady=3)
+    lbl_sec_badge.pack(side="left", padx=3)
 
-    gate_fr = tk.Frame(thought_fr, bg="#0b101b")
-    gate_fr.pack(side="right", padx=8, pady=4)
-    lbl_thought = tk.Label(thought_fr, text="STATUS: Waiting for audio stream...", fg="#00ffbe", bg="#0b101b", font=mono_sub, anchor="w")
-    lbl_thought.pack(side="left", fill="x", expand=True, padx=10, pady=5)
+    lbl_meta = tk.Label(hdr, text="MODE: Album Cover Art Sync", fg="#7089a8", bg="#0b101b", font=ui_lbl, anchor="w")
+    lbl_meta.pack(side="left", fill="x", expand=True, padx=8)
+
+    btn_dock = tk.Button(hdr, text="Dock to HUD", command=on_dock, fg="#00f5b8", bg="#0e2a24", activebackground="#164238", activeforeground="#ffffff", relief="flat", cursor="hand2", font=ui_btn, padx=10, pady=4)
+    btn_dock.pack(side="right", padx=(3, 10), pady=7)
+    btn_clear = tk.Button(hdr, text="Clear", command=clear_logs, fg="#c0d2e8", bg="#141e30", activebackground="#20304d", activeforeground="#ffffff", relief="flat", cursor="hand2", font=ui_btn, padx=10, pady=4)
+    btn_clear.pack(side="right", padx=3, pady=7)
+    btn_pause = tk.Button(hdr, text="LIVE", command=toggle_pause, fg="#00ff96", bg="#0c2a1f", activebackground="#144432", activeforeground="#ffffff", relief="flat", cursor="hand2", font=ui_btn, padx=10, pady=4)
+    btn_pause.pack(side="right", padx=3, pady=7)
+
+    # 2. Pipeline Status & Gate Strip
+    thought_fr = tk.Frame(root, bg="#0a0f1a", highlightbackground="#162236", highlightthickness=1)
+    thought_fr.pack(fill="x", padx=10, pady=(0, 5))
+
+    gate_fr = tk.Frame(thought_fr, bg="#0a0f1a")
+    gate_fr.pack(side="right", padx=8, pady=5)
+    lbl_thought = tk.Label(thought_fr, text="STATUS: Waiting for audio stream...", fg="#00f5b8", bg="#0a0f1a", font=mono_sub, anchor="w")
+    lbl_thought.pack(side="left", fill="x", expand=True, padx=10, pady=6)
     gate_labels = {}
     for g_key, g_init in (
         ("noise", "NOISE:IDLE"),
@@ -667,48 +838,99 @@ def _run_popout_worker():
         ("drop", "DROP:ARMED"),
         ("hat", "HAT:GATE"),
     ):
-        gl = tk.Label(gate_fr, text=g_init, fg="#a0bcd8", bg="#131c2c", font=mono_sm, padx=6, pady=2)
+        gl = tk.Label(gate_fr, text=g_init, fg="#9cb8d8", bg="#111a2b", font=ui_btn, padx=7, pady=2)
         gl.pack(side="left", padx=2)
         gate_labels[g_key] = gl
 
-    scope_canvas = tk.Canvas(root, height=225, bg="#05080f", highlightbackground="#1d3048", highlightthickness=1)
-    scope_canvas.pack(fill="x", padx=8, pady=4)
+    # 3. Studio Oscilloscope & Spectrum Deck
+    scope_canvas = tk.Canvas(root, height=244, bg="#060910", highlightthickness=0)
+    scope_canvas.pack(fill="x", padx=10, pady=(0, 5))
 
-    cards_fr = tk.Frame(root, bg="#080c14")
-    cards_fr.pack(fill="x", padx=8, pady=3)
+    # 4. 6 Telemetry Cards with Top Accent Bars
+    cards_fr = tk.Frame(root, bg="#060910")
+    cards_fr.pack(fill="x", padx=10, pady=(0, 5))
     for c_idx in range(3):
         cards_fr.grid_columnconfigure(c_idx, weight=1, uniform="cards")
 
     card_defs = [
-        ("BEAT & AGC FRONT-END", "#00f0ff"),
-        ("808 SUB & DROP SURGE", "#d278ff"),
-        ("SNARE & MELODIC FALLBACK", "#50ffa0"),
-        ("PLL PHASE & TEMPO ORACLE", "#38d8ff"),
-        ("CHROMA PITCH & SECTION", "#ff6ee0"),
-        ("VISUALIZER & HARDWARE BUS", "#ffc838"),
+        ("BEAT & AGC FRONT-END", "#00e5ff"),
+        ("808 SUB & DROP SURGE", "#b96eff"),
+        ("SNARE & MELODIC FALLBACK", "#3effa8"),
+        ("PLL PHASE & TEMPO ORACLE", "#4ea8ff"),
+        ("CHROMA PITCH & SECTION", "#ff6ed8"),
+        ("OUTPUT & HARDWARE SYNC", "#ffc43d"),
     ]
     card_texts = []
+    hw_dots = []
     for idx, (c_title, c_col) in enumerate(card_defs):
-        cf = tk.Frame(cards_fr, bg="#0c111d", highlightbackground="#20324b", highlightthickness=1)
+        cf = tk.Frame(cards_fr, bg="#0b101c", highlightbackground="#162236", highlightthickness=1)
         cf.grid(row=idx // 3, column=idx % 3, sticky="nsew", padx=3, pady=3)
-        tk.Label(cf, text=c_title, fg=c_col, bg="#0c111d", font=mono_sm, anchor="w").pack(fill="x", padx=7, pady=(4, 1))
-        body = tk.Label(cf, text="--", fg="#c6daf0", bg="#0c111d", font=mono_sm, justify="left", anchor="nw")
-        body.pack(fill="both", expand=True, padx=7, pady=(0, 5))
+        tk.Frame(cf, bg=c_col, height=2).pack(fill="x")
+        c_hdr = tk.Frame(cf, bg="#0b101c")
+        c_hdr.pack(fill="x", padx=9, pady=(6, 2))
+        tk.Label(c_hdr, text=c_title, fg=c_col, bg="#0b101c", font=ui_btn, anchor="w").pack(side="left")
+        if idx == 5:
+            dots_fr = tk.Frame(c_hdr, bg="#0b101c")
+            dots_fr.pack(side="right")
+            for dlbl in ("SCR", "MSE", "KBD"):
+                dl = tk.Label(dots_fr, text=dlbl, fg="#6d86a4", bg="#121a2b", font=("Segoe UI", 6, "bold"), padx=4, pady=1)
+                dl.pack(side="left", padx=1)
+                hw_dots.append(dl)
+        body = tk.Label(cf, text="--", fg="#c6d9ee", bg="#0b101c", font=mono_sm, justify="left", anchor="nw")
+        body.pack(fill="both", expand=True, padx=9, pady=(0, 7))
         card_texts.append(body)
 
-    log_hdr = tk.Frame(root, bg="#0b101b")
-    log_hdr.pack(fill="x", padx=8, pady=(4, 0))
-    tk.Label(log_hdr, text="EVENT LOG", fg="#64a8e0", bg="#0b101b", font=mono_sm).pack(side="left", padx=4)
+    # 5. Event Log with Styled Dark Scrollbar
+    log_hdr = tk.Frame(root, bg="#0b101c", highlightbackground="#162236", highlightthickness=1)
+    log_hdr.pack(fill="x", padx=10, pady=(2, 0))
+    tk.Label(log_hdr, text="EVENT LOG", fg="#7aa8d8", bg="#0b101c", font=ui_btn).pack(side="left", padx=10, pady=4)
 
     filter_btns = {}
     for fm in ("ALL", "TRIGS", "GATES", "PLL", "HW"):
-        fb = tk.Button(log_hdr, text=fm, command=lambda m=fm: set_filter(m), fg="#c8d8e8", bg="#141e2e", relief="flat", font=mono_sm, padx=7)
-        fb.pack(side="right", padx=2, pady=2)
+        fb = tk.Button(log_hdr, text=fm, command=lambda m=fm: set_filter(m), fg="#a0b8d4", bg="#111a2a", activebackground="#1d2c44", activeforeground="#ffffff", relief="flat", cursor="hand2", font=ui_btn, padx=8, pady=1)
+        fb.pack(side="right", padx=2, pady=3)
         filter_btns[fm] = fb
 
-    log_box = scrolledtext.ScrolledText(root, bg="#05070c", fg="#b4c8dc", insertbackground="#00ffbe", font=mono_sm, relief="flat", borderwidth=1, height=10)
-    log_box.pack(fill="both", expand=True, padx=8, pady=(2, 8))
-    log_box.configure(state="disabled")
+    log_wrap = tk.Frame(root, bg="#05080e", highlightbackground="#162236", highlightthickness=1)
+    log_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+    ttk_style = ttk.Style(root)
+    try:
+        ttk_style.theme_use("clam")
+    except Exception:
+        pass
+    ttk_style.configure(
+        "Dark.Vertical.TScrollbar",
+        gripcount=0,
+        background="#1a283f",
+        darkcolor="#111a2b",
+        lightcolor="#223552",
+        troughcolor="#060910",
+        bordercolor="#060910",
+        arrowcolor="#5f7da0",
+        width=9,
+    )
+    ttk_style.map("Dark.Vertical.TScrollbar", background=[("active", "#283f62")])
+
+    log_scroll = ttk.Scrollbar(log_wrap, orient="vertical", style="Dark.Vertical.TScrollbar")
+    log_scroll.pack(side="right", fill="y")
+    log_box = tk.Text(
+        log_wrap,
+        bg="#05080e",
+        fg="#b6cae0",
+        insertbackground="#00f5b8",
+        selectbackground="#18324e",
+        font=mono_sm,
+        relief="flat",
+        borderwidth=0,
+        padx=8,
+        pady=5,
+        height=9,
+        yscrollcommand=log_scroll.set,
+        state="disabled",
+    )
+    log_box.pack(side="left", fill="both", expand=True)
+    log_scroll.config(command=log_box.yview)
 
     tag_colors = {
         "DROP": "#ff4848",
@@ -765,9 +987,29 @@ def _run_popout_worker():
 
         if snap:
             eng = snap["engine_name"]
-            eng_col = "#00ffbe" if eng == "colors3.0" else ("#00f0ff" if eng == "colors2.0" else "#ff8c14")
-            _set_cfg(lbl_eng, "lbl_eng", text=f"[{eng}]", fg=eng_col)
-            _set_cfg(lbl_meta, "lbl_meta", text=f"{snap['track_title'][:28]}  |  {snap['bpm']:.1f} BPM [{snap['bpm_source']}]  |  SEC:{snap['section_name']}  |  KEY:{snap['pitch_name']}  |  MODE:{snap['vis_mode']}")
+            eng_col = "#00f5b8" if eng == "colors3.0" else ("#00e5ff" if eng == "colors2.0" else "#ff9a38")
+            eng_bg = "#0d2822" if eng == "colors3.0" else ("#0b2232" if eng == "colors2.0" else "#2a1a0c")
+            cur_hex = _rgb_hex(snap["cur_color"])
+            if ui_prev.get("orb_col") != cur_hex:
+                ui_prev["orb_col"] = cur_hex
+                orb_cv.itemconfig(orb_dot, fill=cur_hex, outline=cur_hex)
+
+            t_title = snap.get("track_title", "No Media Playing")
+            t_art = snap.get("track_artist", "Audio Standby")
+            t_alb = snap.get("track_album", "")
+            sub_str = f"{t_art}  •  {t_alb}" if t_alb else t_art
+            _set_cfg(lbl_track, "lbl_track", text=t_title[:34])
+            _set_cfg(lbl_artist, "lbl_artist", text=sub_str[:46])
+
+            pal = snap.get("palette_colors") or []
+            for p_i, pd in enumerate(pal_dots):
+                p_hex = _rgb_hex(pal[p_i]) if p_i < len(pal) else "#182438"
+                _set_cfg(pd, f"pal_{p_i}", bg=p_hex)
+
+            _set_cfg(lbl_eng, "lbl_eng", text=eng, fg=eng_col, bg=eng_bg)
+            _set_cfg(lbl_bpm_badge, "lbl_bpm", text=f"{snap['bpm']:.1f} BPM [{snap['bpm_source']}]")
+            _set_cfg(lbl_sec_badge, "lbl_sec", text=f"{snap['section_name']}  •  KEY {snap['pitch_name']}")
+            _set_cfg(lbl_meta, "lbl_meta", text=f"MODE: {snap['vis_mode']}")
 
             brain = snap["brain"]
             _set_cfg(lbl_thought, "lbl_thought", text=f"STATUS: {brain.get('decision_summary', 'Standby')}", fg=eng_col)
@@ -836,8 +1078,15 @@ def _run_popout_worker():
 
             mt = snap["mouse_telem"]
             lt = snap["legion_telem"]
+            scr_bg = cur_hex if snap["eff_alpha"] > 0.04 else "#121a2b"
+            mse_hex = _rgb_hex(mt.get("color", (0, 0, 0)), "#121a2b")
+            mse_bg = mse_hex if max(mt.get("color", (0, 0, 0))) > 15 else "#121a2b"
+            kbd_on = mt.get("kbd_packets", 0) > 0 and snap["eff_alpha"] > 0.04
+            _set_cfg(hw_dots[0], "hd_0", bg=scr_bg, fg=("#050a10" if snap["eff_alpha"] > 0.04 else "#6d86a4"))
+            _set_cfg(hw_dots[1], "hd_1", bg=mse_bg, fg=("#050a10" if max(mt.get("color", (0, 0, 0))) > 15 else "#6d86a4"))
+            _set_cfg(hw_dots[2], "hd_2", bg=(cur_hex if kbd_on else "#121a2b"), fg=("#050a10" if kbd_on else "#6d86a4"))
             _set_cfg(card_texts[5], "card_5", text=(
-                f"Flash Alpha: {int(snap['eff_alpha']*100)}% | Burst:{snap['burst_remaining']} | Decay:{snap['decay_rate']:.1f} | {_rgb_hex(snap['cur_color'])}\n"
+                f"Flash Alpha: {int(snap['eff_alpha']*100)}% | Burst:{snap['burst_remaining']} | Decay:{snap['decay_rate']:.1f} | {cur_hex}\n"
                 f"Mouse: {mt.get('name','None')} [{mt.get('state','--')}] {_rgb_hex(mt.get('color',(0,0,0)))} ({mt.get('packets',0)} pkts)\n"
                 f"Kbd: {mt.get('kbd_name','None')} ({mt.get('kbd_packets',0)} pkts) | BLE:{snap['ble_state']}\n"
                 f"PC: {lt.get('state','N/A')} ({lt.get('packets',0)} pkts) | Net:{snap['sync_role']}"

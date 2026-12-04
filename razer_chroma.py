@@ -1280,18 +1280,8 @@ class RazerChromaManager:
                                 with d_lock:
                                     if not self.running or not self.enabled:
                                         break
-                                    # Zero custom frame rows before EFFECT_NONE so Ornata V2 firmware holds zero PWM residue
-                                    zero_row = b"\x00" * 66
-                                    for r in range(6):
-                                        if last_sent_row_bytes[r] != zero_row:
-                                            buf_r = row_bufs[r]
-                                            buf_r[14:80] = zero_row
-                                            crc = 0
-                                            for i in range(3, 89):
-                                                crc ^= buf_r[i]
-                                            buf_r[89] = crc
-                                            self.hid.HidD_SetFeature(dev.handle, cbuf_rows[r], 91)
-                                    self.hid.HidD_SetFeature(dev.handle, cbuf_draw, 91)
+                                    # Wait >=0.8ms after prior frame so Ornata V2 USB controller never drops EFFECT_NONE as BUSY
+                                    time.sleep(0.0008)
                                     self.hid.HidD_SetFeature(dev.handle, cbuf_kbd_off, 91)
                                 was_kbd_blackout = True
                                 last_sent_row_bytes = [None] * 6
@@ -1316,9 +1306,11 @@ class RazerChromaManager:
                                         self.hid.HidD_SetFeature(dev.handle, cbuf_rows[r], 91)
                                         last_sent_row_bytes[r] = r_bytes
                                         self.kbd_packet_count += 1
+                                        time.sleep(0.0006)
                                     if self.running and self.enabled:
                                         self.hid.HidD_SetFeature(dev.handle, cbuf_draw, 91)
                                         self.kbd_packet_count += 1
+                                        time.sleep(0.0006)
                     except Exception:
                         pass
 

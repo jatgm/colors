@@ -38,8 +38,12 @@ class PopoutConsoleWindow:
         self._lock = threading.Lock()
         self._proc = None
         self._reader_thread = None
+        self._writer_thread = None
+        self._send_event = threading.Event()
+        self._pending_snapshot = None
         self._last_snapshot = None
         self._closing_locally = False
+        self._last_push_time = 0.0
 
     def is_open(self):
         with self._lock:
@@ -209,12 +213,14 @@ class PopoutConsoleWindow:
             self._proc = subprocess.Popen([sys.executable, script_path, "--popout-worker"], **kwargs)
             proc = self._proc
             snap = self._last_snapshot
-
-        if snap is not None:
-            self.push_snapshot(snap)
+            if snap is not None:
+                self._pending_snapshot = snap
+                self._send_event.set()
 
         self._reader_thread = threading.Thread(target=self._watch_worker_stdout, args=(proc,), daemon=True)
         self._reader_thread.start()
+        self._writer_thread = threading.Thread(target=self._writer_loop, args=(proc,), daemon=True)
+        self._writer_thread.start()
 
     def _watch_worker_stdout(self, proc):
         dock_requested = False
@@ -239,20 +245,41 @@ class PopoutConsoleWindow:
                 except Exception:
                     pass
 
+    def _writer_loop(self, proc):
+        """Serialize JSON and write snapshots off the Pygame main render thread."""
+        while proc.poll() is None:
+            if self._closing_locally:
+                break
+            triggered = self._send_event.wait(timeout=0.20)
+            if not triggered:
+                continue
+            self._send_event.clear()
+            with self._lock:
+                snap = self._pending_snapshot
+                self._pending_snapshot = None
+                cur_proc = self._proc
+            if snap is None or cur_proc is not proc or proc.poll() is not None or proc.stdin is None:
+                continue
+            try:
+                payload = json.dumps({"type": "snapshot", "data": snap}, separators=(",", ":")) + "\n"
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+            except Exception:
+                break
+
     def push_snapshot(self, snapshot):
         if not snapshot:
             return
+        now = time.perf_counter()
         with self._lock:
             self._last_snapshot = snapshot
-            proc = self._proc
-        if proc is None or proc.poll() is not None or proc.stdin is None:
-            return
-        try:
-            payload = json.dumps({"type": "snapshot", "data": snapshot}, separators=(",", ":")) + "\n"
-            proc.stdin.write(payload)
-            proc.stdin.flush()
-        except Exception:
-            pass
+            if self._proc is None or self._proc.poll() is not None:
+                return
+            if (now - self._last_push_time) < 0.060:
+                return
+            self._last_push_time = now
+            self._pending_snapshot = snapshot
+            self._send_event.set()
 
     def close(self, trigger_dock=False):
         with self._lock:
@@ -288,19 +315,61 @@ class PopoutConsoleWindow:
 def _draw_worker_canvas(canvas, snap, hist):
     w = max(400, canvas.winfo_width())
     h = max(180, canvas.winfo_height())
-    canvas.delete("all")
 
     split_x = int(w * 0.62)
-    canvas.create_rectangle(6, 6, split_x - 4, h - 6, fill="#070b14", outline="#1a2c44")
-    canvas.create_rectangle(split_x + 4, 6, w - 6, h - 6, fill="#070b14", outline="#1a2c44")
-
     s_x0, s_x1 = 14, split_x - 12
     s_w = max(20, s_x1 - s_x0)
     up_top, up_bot = 22, int(h * 0.50)
     hit_top, hit_bot = up_bot + 4, up_bot + 24
     low_top, low_bot = hit_bot + 4, h - 12
 
-    canvas.create_text(s_x0, 12, text="FLUX (CYAN) / MELODIC (LIME) VS THRESHOLD (ORANGE)", fill="#70b8e8", font=("Consolas", 8), anchor="w")
+    r_x0, r_x1 = split_x + 12, w - 12
+    r_w = max(20, r_x1 - r_x0)
+    sp_top, sp_bot = 26, int(h * 0.56)
+    ch_top, ch_bot = sp_bot + 18, h - 22
+
+    cache = getattr(canvas, "_ui_cache", None)
+    if cache is None or cache["size"] != (w, h):
+        canvas.delete("all")
+        canvas.create_rectangle(6, 6, split_x - 4, h - 6, fill="#070b14", outline="#1a2c44")
+        canvas.create_rectangle(split_x + 4, 6, w - 6, h - 6, fill="#070b14", outline="#1a2c44")
+        canvas.create_text(s_x0, 12, text="FLUX (CYAN) / MELODIC (LIME) VS THRESHOLD (ORANGE)", fill="#70b8e8", font=("Consolas", 8), anchor="w")
+        canvas.create_rectangle(s_x0, hit_top, s_x1, hit_bot, outline="#1c2c40")
+        canvas.create_text(s_x0 + 4, (hit_top + hit_bot) // 2, text="HITS:", fill="#78a8d8", font=("Consolas", 7), anchor="w")
+        canvas.create_text(r_x0, 14, text="24-BAND SPECTRUM + 12-SEMITONE CHROMA", fill="#6ed0ff", font=("Consolas", 8), anchor="w")
+
+        line_th = canvas.create_line(0, 0, 0, 0, fill="#ff9224", width=1)
+        line_mf = canvas.create_line(0, 0, 0, 0, fill="#48ff98", width=1)
+        line_bf = canvas.create_line(0, 0, 0, 0, fill="#00f0ff", width=2)
+        line_out = canvas.create_line(0, 0, 0, 0, fill="#00f0ff", width=2)
+
+        bw = max(3, (r_w - 23 * 2) // 24)
+        spec_rects = []
+        for b in range(24):
+            bx = r_x0 + b * (bw + 2)
+            col = "#b450ff" if b < 4 else ("#00dcff" if b < 9 else ("#28e68c" if b < 15 else ("#ffd728" if b < 20 else "#ff50d2")))
+            spec_rects.append((canvas.create_rectangle(bx, sp_bot, bx + bw, sp_bot, fill=col, outline=""), bx, bx + bw))
+
+        ch_w = max(8, (r_w - 11 * 3) // 12)
+        chroma_items = []
+        for p in range(12):
+            cx = r_x0 + p * (ch_w + 3)
+            rect_id = canvas.create_rectangle(cx, ch_bot - 2, cx + ch_w, ch_bot, fill="#2a4c70", outline="")
+            txt_id = canvas.create_text(cx + ch_w // 2, h - 13, text=NOTE_NAMES[p], fill="#7090b0", font=("Consolas", 7))
+            chroma_items.append((rect_id, txt_id, cx, cx + ch_w))
+
+        cache = {
+            "size": (w, h),
+            "line_th": line_th,
+            "line_mf": line_mf,
+            "line_bf": line_bf,
+            "line_out": line_out,
+            "spec_rects": spec_rects,
+            "chroma_items": chroma_items,
+        }
+        canvas._ui_cache = cache
+
+    canvas.delete("dyn")
 
     n_hist = len(hist)
     max_n = 120
@@ -311,12 +380,13 @@ def _draw_worker_canvas(canvas, snap, hist):
 
     if n_hist >= 2:
         pts_th, pts_bf, pts_mf, pts_out = [], [], [], []
+        hit_min_x = s_x0 + 38
         for i, itm in enumerate(hist):
             xi = hx(i)
             if itm["is_downbeat"]:
-                canvas.create_line(xi, up_top, xi, low_bot, fill="#123848")
+                canvas.create_line(xi, up_top, xi, low_bot, fill="#123848", tags="dyn")
             elif itm["is_backbeat"]:
-                canvas.create_line(xi, up_top, xi, low_bot, fill="#282414")
+                canvas.create_line(xi, up_top, xi, low_bot, fill="#282414", tags="dyn")
             pts_th.extend([xi, up_bot - int(min(1.0, itm["b_thresh"]) * (up_bot - up_top))])
             pts_bf.extend([xi, up_bot - int(min(1.1, itm["b_flux"]) * (up_bot - up_top))])
             pts_mf.extend([xi, up_bot - int(min(1.1, itm["mel_flux"] * 2.2) * (up_bot - up_top))])
@@ -333,49 +403,42 @@ def _draw_worker_canvas(canvas, snap, hist):
                 badge = ("SNARE", "#f0c82c", "#141004")
             elif itm["is_melodic"]:
                 badge = ("NOTE", "#28f0b8", "#041410")
-            if badge:
+            if badge and xi >= hit_min_x:
                 b_txt, b_bg, b_fg = badge
-                canvas.create_rectangle(xi - 16, hit_top + 2, xi + 16, hit_bot - 2, fill=b_bg, outline="")
-                canvas.create_text(xi, (hit_top + hit_bot) // 2, text=b_txt, fill=b_fg, font=("Consolas", 7, "bold"))
+                canvas.create_rectangle(xi - 16, hit_top + 2, xi + 16, hit_bot - 2, fill=b_bg, outline="", tags="dyn")
+                canvas.create_text(xi, (hit_top + hit_bot) // 2, text=b_txt, fill=b_fg, font=("Consolas", 7, "bold"), tags="dyn")
 
         if len(pts_th) >= 4:
-            canvas.create_line(*pts_th, fill="#ff9224", width=1)
+            canvas.coords(cache["line_th"], *pts_th)
+            canvas.tag_raise(cache["line_th"])
         if len(pts_mf) >= 4:
-            canvas.create_line(*pts_mf, fill="#48ff98", width=1)
+            canvas.coords(cache["line_mf"], *pts_mf)
+            canvas.tag_raise(cache["line_mf"])
         if len(pts_bf) >= 4:
-            canvas.create_line(*pts_bf, fill="#00f0ff", width=2)
-        out_col = hist[-1]["color"]
+            canvas.coords(cache["line_bf"], *pts_bf)
+            canvas.tag_raise(cache["line_bf"])
         if len(pts_out) >= 4:
-            canvas.create_line(*pts_out, fill=out_col, width=2)
+            canvas.coords(cache["line_out"], *pts_out)
+            canvas.itemconfig(cache["line_out"], fill=hist[-1]["color"])
+            canvas.tag_raise(cache["line_out"])
 
-    canvas.create_rectangle(s_x0, hit_top, s_x1, hit_bot, outline="#1c2c40")
-    canvas.create_text(s_x0 + 4, (hit_top + hit_bot) // 2, text="HITS:", fill="#78a8d8", font=("Consolas", 7), anchor="w")
-
-    r_x0, r_x1 = split_x + 12, w - 12
-    r_w = max(20, r_x1 - r_x0)
-    canvas.create_text(r_x0, 14, text="24-BAND SPECTRUM + 12-SEMITONE CHROMA", fill="#6ed0ff", font=("Consolas", 8), anchor="w")
-
-    sp_top, sp_bot = 26, int(h * 0.56)
     bars = snap["spectrum_bars"]
-    bw = max(3, (r_w - 23 * 2) // 24)
-    for b in range(24):
-        bx = r_x0 + b * (bw + 2)
-        col = "#b450ff" if b < 4 else ("#00dcff" if b < 9 else ("#28e68c" if b < 15 else ("#ffd728" if b < 20 else "#ff50d2")))
-        bh = int(min(1.0, max(0.0, bars[b])) * (sp_bot - sp_top))
-        canvas.create_rectangle(bx, sp_bot - bh, bx + bw, sp_bot, fill=col, outline="")
+    sp_span = max(1, sp_bot - sp_top)
+    for b, (rid, bx0, bx1) in enumerate(cache["spec_rects"]):
+        bh = int(min(1.0, max(0.0, bars[b])) * sp_span)
+        canvas.coords(rid, bx0, sp_bot - bh, bx1, sp_bot)
 
-    ch_top, ch_bot = sp_bot + 18, h - 22
-    ch_w = max(8, (r_w - 11 * 3) // 12)
     chroma = snap["chroma"]
     top_p = snap["pitch_idx"]
     sec_p = snap["sec_pitch_idx"]
-    for p in range(12):
-        cx = r_x0 + p * (ch_w + 3)
+    ch_span = max(2, ch_bot - ch_top)
+    for p, (rid, tid, cx0, cx1) in enumerate(cache["chroma_items"]):
         cval = min(1.0, max(0.0, chroma[p] * 3.0))
-        ch_h = max(2, int(cval * (ch_bot - ch_top)))
+        ch_h = max(2, int(cval * ch_span))
         p_col = "#00ffbe" if p == top_p else ("#ff6ee0" if p == sec_p else "#2a4c70")
-        canvas.create_rectangle(cx, ch_bot - ch_h, cx + ch_w, ch_bot, fill=p_col, outline="")
-        canvas.create_text(cx + ch_w // 2, h - 13, text=NOTE_NAMES[p], fill=("#ffffff" if p in (top_p, sec_p) else "#7090b0"), font=("Consolas", 7))
+        canvas.coords(rid, cx0, ch_bot - ch_h, cx1, ch_bot)
+        canvas.itemconfig(rid, fill=p_col)
+        canvas.itemconfig(tid, fill=("#ffffff" if p in (top_p, sec_p) else "#7090b0"))
 
 
 def _run_popout_worker():
@@ -480,22 +543,21 @@ def _run_popout_worker():
     tk.Label(hdr, text="colors // ENGINE BRAIN & LOGIC CONSOLE [DETACHED]", fg="#e6f2ff", bg="#0e1420", font=mono_hdr).pack(side="left", padx=10, pady=6)
     lbl_eng = tk.Label(hdr, text="[colors3.0]", fg="#00ffbe", bg="#0b2822", font=mono_sub, padx=8, pady=2)
     lbl_eng.pack(side="left", padx=6)
-    lbl_meta = tk.Label(hdr, text="BPM -- | VERSE | No Media", fg="#9ab8d8", bg="#0e1420", font=mono_txt)
-    lbl_meta.pack(side="left", padx=10)
 
     tk.Button(hdr, text="DOCK TO HUD", command=on_dock, fg="#00ffbe", bg="#0f2c26", activebackground="#16423a", relief="flat", font=mono_sm, padx=8).pack(side="right", padx=6, pady=5)
     tk.Button(hdr, text="CLEAR", command=clear_logs, fg="#c8d8e8", bg="#162030", activebackground="#223048", relief="flat", font=mono_sm, padx=8).pack(side="right", padx=3, pady=5)
     btn_pause = tk.Button(hdr, text="LIVE", command=toggle_pause, fg="#00ff88", bg="#0c2c1e", activebackground="#14442e", relief="flat", font=mono_sm, padx=8)
     btn_pause.pack(side="right", padx=3, pady=5)
+    lbl_meta = tk.Label(hdr, text="BPM -- | VERSE | No Media", fg="#9ab8d8", bg="#0e1420", font=mono_txt, anchor="w")
+    lbl_meta.pack(side="left", fill="x", expand=True, padx=10)
 
     thought_fr = tk.Frame(root, bg="#0b101b", highlightbackground="#1f314a", highlightthickness=1)
     thought_fr.pack(fill="x", padx=8, pady=3)
 
-    lbl_thought = tk.Label(thought_fr, text="THOUGHT: Waiting for audio telemetry stream...", fg="#00ffbe", bg="#0b101b", font=mono_sub, anchor="w")
-    lbl_thought.pack(side="left", fill="x", expand=True, padx=10, pady=5)
-
     gate_fr = tk.Frame(thought_fr, bg="#0b101b")
     gate_fr.pack(side="right", padx=8, pady=4)
+    lbl_thought = tk.Label(thought_fr, text="THOUGHT: Waiting for audio telemetry stream...", fg="#00ffbe", bg="#0b101b", font=mono_sub, anchor="w")
+    lbl_thought.pack(side="left", fill="x", expand=True, padx=10, pady=5)
     gate_labels = {}
     for g_key, g_init in (
         ("noise", "NOISE:IDLE"),
@@ -700,7 +762,7 @@ def _run_popout_worker():
                 log_box.see("end")
                 log_box.configure(state="disabled")
 
-        root.after(45, refresh)
+        root.after(65, refresh)
 
     root.after(30, refresh)
     root.mainloop()

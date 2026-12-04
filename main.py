@@ -486,10 +486,10 @@ class ColorsApp:
                     self.media_mgr,
                 )
 
-                # 4b. Stream deep telemetry to popped-out console window (~25 Hz) if detached
+                # 4b. Stream deep telemetry to popped-out console window (~14 Hz) asynchronously
                 pop_open = self.console_popout.is_open()
                 self.hud.console_popped_out = pop_open
-                if pop_open and (now_perf - self.last_popout_push >= 0.040):
+                if pop_open and (now_perf - self.last_popout_push >= 0.068):
                     self.last_popout_push = now_perf
                     snap = PopoutConsoleWindow.build_snapshot(
                         audio_state=audio_state,

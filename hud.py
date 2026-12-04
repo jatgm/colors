@@ -107,7 +107,30 @@ class HUD:
         self.chroma_logs = deque(maxlen=40)
         self._last_chroma_log_t = 0.0
 
+        # Render caches for high-FPS HUD & Console compositing
+        self._text_cache = {}
+        self._hud_surf = None
+        self._wf_cache_surf = None
+        self._wf_cache_key = None
+        self._console_surf = None
+        self._console_cache_t = 0.0
+        self._console_cache_key = None
+
+        self._wf_cache_key = None
+        self._console_cache_t = 0.0
         self._build_layout()
+
+    def _txt(self, font, text, color):
+        """Cached font surface lookup to avoid per-frame FreeType rasterization at 165Hz."""
+        col_key = (int(color[0]), int(color[1]), int(color[2]))
+        key = (id(font), text, col_key)
+        surf = self._text_cache.get(key)
+        if surf is None:
+            if len(self._text_cache) >= 600:
+                self._text_cache.clear()
+            surf = font.render(text, True, col_key)
+            self._text_cache[key] = surf
+        return surf
 
     def resize(self, width, height, active_mon_rect=None):
         self.open_dropdown = None
@@ -117,12 +140,40 @@ class HUD:
             self.active_mon_rect = active_mon_rect
         else:
             self.active_mon_rect = pygame.Rect(0, 0, self.width, self.height)
+        self._wf_cache_key = None
+        self._console_cache_t = 0.0
         self._build_layout()
+
+    def _txt(self, font, text, color):
+        """Cached font surface lookup to avoid per-frame FreeType rasterization at 165Hz."""
+        col_key = (int(color[0]), int(color[1]), int(color[2]))
+        key = (id(font), text, col_key)
+        surf = self._text_cache.get(key)
+        if surf is None:
+            if len(self._text_cache) >= 600:
+                self._text_cache.clear()
+            surf = font.render(text, True, col_key)
+            self._text_cache[key] = surf
+        return surf
 
     def set_active_monitor(self, mon_rect):
         if self.active_mon_rect != mon_rect:
             self.active_mon_rect = mon_rect
-            self._build_layout()
+            self._wf_cache_key = None
+        self._console_cache_t = 0.0
+        self._build_layout()
+
+    def _txt(self, font, text, color):
+        """Cached font surface lookup to avoid per-frame FreeType rasterization at 165Hz."""
+        col_key = (int(color[0]), int(color[1]), int(color[2]))
+        key = (id(font), text, col_key)
+        surf = self._text_cache.get(key)
+        if surf is None:
+            if len(self._text_cache) >= 600:
+                self._text_cache.clear()
+            surf = font.render(text, True, col_key)
+            self._text_cache[key] = surf
+        return surf
 
     def notify_interaction(self):
         self.last_interaction_time = time.time()
@@ -660,8 +711,11 @@ class HUD:
             return
 
         alpha_int = int(self.alpha)
-        hud_surf = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
         panel = self.panel_rect
+        if self._hud_surf is None or self._hud_surf.get_size() != (self.width, self.height):
+            self._hud_surf = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
+        hud_surf = self._hud_surf
+        hud_surf.fill((0, 0, 0, 0), panel)
 
         # 1. Main Frosted Glassmorphism Panel Backing
         panel_bg = (10, 14, 24, min(238, alpha_int))
@@ -893,13 +947,13 @@ class HUD:
             m_val = audio_state.get("mid_level", 0.0)
             h_val = audio_state.get("high_level", 0.0)
 
-            hud_surf.blit(self.font_tiny.render("BAS", True, (255, 90, 130)), (levels_x, levels_y - 3))
+            hud_surf.blit(self._txt(self.font_tiny, "BAS", (255, 90, 130)), (levels_x, levels_y - 3))
             self._render_segmented_vu(hud_surf, levels_x + 28, levels_y, meter_w, meter_h, b_val, (255, 40, 100), alpha_int)
 
-            hud_surf.blit(self.font_tiny.render("MID", True, (60, 240, 140)), (levels_x, levels_y + 8))
+            hud_surf.blit(self._txt(self.font_tiny, "MID", (60, 240, 140)), (levels_x, levels_y + 8))
             self._render_segmented_vu(hud_surf, levels_x + 28, levels_y + 11, meter_w, meter_h, m_val, (50, 240, 130), alpha_int)
 
-            hud_surf.blit(self.font_tiny.render("HIG", True, (70, 200, 255)), (levels_x, levels_y + 19))
+            hud_surf.blit(self._txt(self.font_tiny, "HIG", (70, 200, 255)), (levels_x, levels_y + 19))
             self._render_segmented_vu(hud_surf, levels_x + 28, levels_y + 22, meter_w, meter_h, h_val, (60, 210, 255), alpha_int)
             cur_cx += vu_total_w
 
@@ -951,7 +1005,7 @@ class HUD:
             raw_title = media_info.get("title", "") or "No Media Playing"
             raw_artist = media_info.get("artist", "") or ("WinRT Active" if media_info.get("has_art") else "Audio Standby")
 
-            txt_avail_w = max(40, card_rect.width - 50)
+            txt_avail_w = max(40, card_rect.width - 52)
             disp_title = str(raw_title)
             if self.font_small.size(disp_title)[0] > txt_avail_w:
                 while len(disp_title) > 3 and self.font_small.size(disp_title + "..")[0] > txt_avail_w:
@@ -965,10 +1019,11 @@ class HUD:
                 disp_artist = disp_artist + ".."
 
             t_col = (255, 255, 255) if is_art_active else (205, 215, 230)
-            t_surf = self.font_small.render(disp_title, True, t_col)
-            a_surf = self.font_tiny.render(disp_artist, True, (130, 145, 170))
-            hud_surf.blit(t_surf, (card_rect.x + 44, card_rect.y + 1))
-            hud_surf.blit(a_surf, (card_rect.x + 44, card_rect.y + 14))
+            t_surf = self._txt(self.font_small, disp_title, t_col)
+            a_surf = self._txt(self.font_tiny, disp_artist, (130, 145, 170))
+            hud_surf.set_clip(card_rect.inflate(-4, -2))
+            hud_surf.blit(t_surf, (card_rect.x + 44, card_rect.y + 2))
+            hud_surf.blit(a_surf, (card_rect.x + 44, card_rect.y + 15))
 
             chip_y = card_rect.y + 30
             chip_w = 11
@@ -979,14 +1034,15 @@ class HUD:
                 pygame.draw.rect(hud_surf, (0, 0, 0, alpha_int), (cx, chip_y, chip_w, chip_h), width=1)
 
             if is_paused:
-                paused_badge = self.font_tiny.render("[PAUSED]", True, (255, 180, 40))
-                hud_surf.blit(paused_badge, (card_rect.right - paused_badge.get_width() - 8, card_rect.y + 26))
+                paused_badge = self._txt(self.font_tiny, "[PAUSED]", (255, 180, 40))
+                hud_surf.blit(paused_badge, (card_rect.right - paused_badge.get_width() - 6, card_rect.y + 25))
             elif is_art_active:
-                active_badge = self.font_tiny.render("[ACTIVE]", True, (0, 240, 255))
-                hud_surf.blit(active_badge, (card_rect.right - active_badge.get_width() - 8, card_rect.y + 26))
+                active_badge = self._txt(self.font_tiny, "[ACTIVE]", (0, 240, 255))
+                hud_surf.blit(active_badge, (card_rect.right - active_badge.get_width() - 6, card_rect.y + 25))
             else:
-                off_badge = self.font_tiny.render("[STANDBY]", True, (90, 110, 135))
-                hud_surf.blit(off_badge, (card_rect.right - off_badge.get_width() - 8, card_rect.y + 26))
+                off_badge = self._txt(self.font_tiny, "[STANDBY]", (90, 110, 135))
+                hud_surf.blit(off_badge, (card_rect.right - off_badge.get_width() - 6, card_rect.y + 25))
+            hud_surf.set_clip(None)
 
         # 3. Waveform Song Progress Bar Deck
         if hasattr(self, "waveform_rect"):
@@ -1032,7 +1088,7 @@ class HUD:
                 tx = int(wf_start_x + frac * inner_w)
                 pygame.draw.line(hud_surf, (36, 56, 80, alpha_int), (tx, wf_rect.y + 2), (tx, wf_rect.y + 7), 1)
                 pygame.draw.line(hud_surf, (36, 56, 80, alpha_int), (tx, wf_rect.bottom - 8), (tx, wf_rect.bottom - 3), 1)
-                lbl_surf = self.font_tiny.render(lbl, True, (65, 85, 110))
+                lbl_surf = self._txt(self.font_tiny, lbl, (65, 85, 110))
                 hud_surf.blit(lbl_surf, (tx - lbl_surf.get_width() // 2, wf_rect.y + 4))
 
             sep_time_x = wf_rect.right - time_deck_w - 8
@@ -1066,25 +1122,31 @@ class HUD:
             play_x = wf_start_x + progress * inner_w
 
             if num_wf > 0:
-                bar_step = inner_w / num_wf
-                for i in range(num_wf):
-                    x0 = int(wf_start_x + i * bar_step)
-                    x1 = int(wf_start_x + (i + 1) * bar_step)
-                    bar_w = max(1, x1 - x0 - 1) if (x1 - x0 > 1) else 1
-                    bx = x0
+                wf_sig = (num_wf, int(inner_w), int(wf_rect.height), int(play_x), played_col_top, played_col_bot, float(wf_arr[0]), float(wf_arr[-1]))
+                if self._wf_cache_surf is None or self._wf_cache_key != wf_sig:
+                    if self._wf_cache_surf is None or self._wf_cache_surf.get_size() != (inner_w, wf_rect.height):
+                        self._wf_cache_surf = pygame.Surface((inner_w, wf_rect.height), pygame.SRCALPHA)
+                    wfc = self._wf_cache_surf
+                    wfc.fill((0, 0, 0, 0))
+                    local_cy = wf_rect.height // 2
+                    local_play_x = play_x - wf_start_x
+                    bar_step = inner_w / num_wf
+                    for i in range(num_wf):
+                        x0 = int(i * bar_step)
+                        x1 = int((i + 1) * bar_step)
+                        bar_w = max(1, x1 - x0 - 1) if (x1 - x0 > 1) else 1
+                        amp_top = float(wf_arr[i])
+                        amp_bot = float(wf_r[i]) if (i < len(wf_r)) else (amp_top * 0.94)
+                        top_h = max(2, int(amp_top * max_half_h))
+                        bot_h = max(2, int(amp_bot * max_half_h * 0.92))
+                        is_played = (progress > 0.0 and (x0 + bar_w * 0.5) <= local_play_x)
+                        c_top = played_col_top if is_played else unplayed_col_top
+                        c_bot = played_col_bot if is_played else unplayed_col_bot
+                        pygame.draw.rect(wfc, c_top, (x0, local_cy - top_h, bar_w, top_h))
+                        pygame.draw.rect(wfc, c_bot, (x0, local_cy + 1, bar_w, bot_h))
+                    self._wf_cache_key = wf_sig
 
-                    amp_top = float(wf_arr[i])
-                    amp_bot = float(wf_r[i]) if (i < len(wf_r)) else (amp_top * 0.94)
-
-                    top_h = max(2, int(amp_top * max_half_h))
-                    bot_h = max(2, int(amp_bot * max_half_h * 0.92))
-
-                    is_played = (progress > 0.0 and (bx + bar_w * 0.5) <= play_x)
-                    c_top = played_col_top if is_played else unplayed_col_top
-                    c_bot = played_col_bot if is_played else unplayed_col_bot
-
-                    pygame.draw.rect(hud_surf, (*c_top, alpha_int), (bx, cy - top_h, bar_w, top_h), border_radius=1)
-                    pygame.draw.rect(hud_surf, (*c_bot, alpha_int), (bx, cy + 1, bar_w, bot_h), border_radius=1)
+                hud_surf.blit(self._wf_cache_surf, (wf_start_x, wf_rect.y))
 
                 ph_x = int(play_x)
                 if wf_start_x <= ph_x <= wf_start_x + inner_w:
@@ -1158,24 +1220,24 @@ class HUD:
         decay = visualizer.decay_rate
 
         # Slider 1: SENS
-        lbl_sens = self.font_tiny.render("SENS", True, (170, 200, 220))
+        lbl_sens = self._txt(self.font_tiny, "SENS", (170, 200, 220))
         hud_surf.blit(lbl_sens, (self.slider_sens_rect.x - lbl_sens.get_width() - 5, self.slider_sens_rect.y - 1))
         self._render_slider(hud_surf, self.slider_sens_rect, sens, MIN_SENSITIVITY, MAX_SENSITIVITY, (0, 220, 255), alpha_int)
-        v_sens = self.font_tiny.render(f"{sens:.1f}x", True, (0, 240, 255))
+        v_sens = self._txt(self.font_tiny, f"{sens:.1f}x", (0, 240, 255))
         hud_surf.blit(v_sens, (self.slider_sens_rect.right + 6, self.slider_sens_rect.y - 1))
 
         # Slider 2: GAIN
-        lbl_gain = self.font_tiny.render("GAIN", True, (240, 195, 120))
+        lbl_gain = self._txt(self.font_tiny, "GAIN", (240, 195, 120))
         hud_surf.blit(lbl_gain, (self.slider_gain_rect.x - lbl_gain.get_width() - 5, self.slider_gain_rect.y - 1))
         self._render_slider(hud_surf, self.slider_gain_rect, pre_g, MIN_PREAMP_GAIN, MAX_PREAMP_GAIN, (255, 180, 50), alpha_int)
-        v_gain = self.font_tiny.render(f"{pre_g:.1f}x", True, (255, 190, 60))
+        v_gain = self._txt(self.font_tiny, f"{pre_g:.1f}x", (255, 190, 60))
         hud_surf.blit(v_gain, (self.slider_gain_rect.right + 6, self.slider_gain_rect.y - 1))
 
         # Slider 3: DECAY
-        lbl_decay = self.font_tiny.render("DECAY", True, (240, 140, 90))
+        lbl_decay = self._txt(self.font_tiny, "DECAY", (240, 140, 90))
         hud_surf.blit(lbl_decay, (self.slider_decay_rect.x - lbl_decay.get_width() - 5, self.slider_decay_rect.y - 1))
         self._render_slider(hud_surf, self.slider_decay_rect, decay, MIN_DECAY_RATE, MAX_DECAY_RATE, (255, 95, 30), alpha_int)
-        v_decay = self.font_tiny.render(f"{decay:.0f}", True, (255, 110, 40))
+        v_decay = self._txt(self.font_tiny, f"{decay:.0f}", (255, 110, 40))
         hud_surf.blit(v_decay, (self.slider_decay_rect.right + 6, self.slider_decay_rect.y - 1))
 
         # 4.5 Solid Lighting Control Deck & Swatches Bar
@@ -1402,11 +1464,15 @@ class HUD:
         hints = "ESC Exit/Close   ~ / Shift+C Console   Shift+P PopOut   6 c3.0   2 c2.0   3 c1.0   X Overdrive   A Album   O Light   TAB Hide"
         if panel.width < 1020:
             hints = "ESC Exit  ~ Console  Shift+P PopOut  6 c3.0  2 c2.0  3 c1.0  X Ovr  A Art  TAB Hide"
-        hint_surf = self.font_tiny.render(hints, True, (120, 138, 165))
+        hint_surf = self._txt(self.font_tiny, hints, (120, 138, 165))
         hud_surf.blit(hint_surf, (panel.x + (panel.width - hint_surf.get_width()) // 2, panel.bottom - 22))
 
-        hud_surf.set_alpha(alpha_int)
-        screen.blit(hud_surf, (0, 0))
+        if alpha_int >= 250:
+            screen.blit(hud_surf, panel.topleft, panel)
+        else:
+            panel_sub = hud_surf.subsurface(panel)
+            panel_sub.set_alpha(alpha_int)
+            screen.blit(panel_sub, panel.topleft)
 
         # 8. Render Real-Time Logic & Math Telemetry Console
         if self.show_console:
@@ -1688,11 +1754,7 @@ class HUD:
             pip_y = rect.y + rect.height // 2
             if pip_active:
                 col = pip_col or (0, 240, 255)
-                # Outer glow halo
-                halo_surf = pygame.Surface((10, 10), pygame.SRCALPHA)
-                pygame.draw.circle(halo_surf, (*col, min(90, alpha)), (5, 5), 4)
-                surf.blit(halo_surf, (pip_x - 5, pip_y - 5))
-                # Glowing core pip
+                pygame.draw.circle(surf, (*col, min(110, alpha)), (pip_x, pip_y), 5, width=1)
                 pygame.draw.circle(surf, (*col, alpha), (pip_x, pip_y), 3)
                 pygame.draw.circle(surf, (255, 255, 255, alpha), (pip_x, pip_y), 1)
             else:
@@ -1706,7 +1768,7 @@ class HUD:
                 disp_text = disp_text[:-1]
             disp_text = disp_text + ".."
 
-        txt_surf = self.font_small.render(disp_text, True, (235, 242, 255))
+        txt_surf = self._txt(self.font_small, disp_text, (235, 242, 255))
         tx = rect.x + pip_margin + max(0, (avail_w - txt_surf.get_width()) // 2)
         ty = rect.y + (rect.height - txt_surf.get_height()) // 2
         surf.blit(txt_surf, (tx, ty))
@@ -2305,13 +2367,31 @@ class HUD:
         c_x = mon.x + (mon.width - c_w) // 2
 
         self.console_rect = pygame.Rect(c_x, c_y, c_w, c_h)
-        c_surf = pygame.Surface((c_w, c_h), pygame.SRCALPHA)
-        c_surf.fill((8, 12, 20, 246))
-
         is_c2 = visualizer.is_colors_2_0_active() if (visualizer and hasattr(visualizer, "is_colors_2_0_active")) else True
         eng_name = visualizer.get_active_engine_name() if (visualizer and hasattr(visualizer, "get_active_engine_name")) else (MODE_COLORS_2_0 if is_c2 else MODE_COLORS_1_0)
         is_c3 = (eng_name == MODE_COLORS_3_0)
         accent_col = (0, 255, 190) if is_c3 else ((0, 240, 255) if is_c2 else (255, 140, 20))
+
+        self.console_close_btn = pygame.Rect(self.console_rect.right - 28, self.console_rect.y + 7, 22, 20)
+        pop_w = 68
+        self.console_popout_btn = pygame.Rect(self.console_close_btn.x - pop_w - 6, self.console_rect.y + 7, pop_w, 20)
+
+        now_c = time.perf_counter()
+        cache_key = (c_w, c_h, accent_col)
+        if (
+            self._console_surf is not None
+            and self._console_cache_key == cache_key
+            and (now_c - self._console_cache_t < 0.032)
+        ):
+            screen.blit(self._console_surf, (self.console_rect.x, self.console_rect.y))
+            return
+
+        if self._console_surf is None or self._console_surf.get_size() != (c_w, c_h):
+            self._console_surf = pygame.Surface((c_w, c_h), pygame.SRCALPHA)
+        self._console_cache_t = now_c
+        self._console_cache_key = cache_key
+        c_surf = self._console_surf
+        c_surf.fill((8, 12, 20, 246))
 
         # Border & Corner brackets
         pygame.draw.rect(c_surf, (*accent_col, 160), pygame.Rect(0, 0, c_w, c_h), width=1, border_radius=6)
@@ -2665,7 +2745,7 @@ class HUD:
                 else:
                     txt_col = (175, 190, 210)
 
-                log_s = self.font_tiny.render(log_entry, True, txt_col)
+                log_s = self._txt(self.font_tiny, log_entry, txt_col)
                 c_surf.blit(log_s, (term_rect.x + 10, ly))
                 ly += line_h
 

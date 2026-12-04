@@ -139,12 +139,29 @@ class TestEngine3Colors30(unittest.TestCase):
                 drops_seen += 1
         self.assertLessEqual(drops_seen, 1)
 
-        # 3. Heavy sustained sub-bass continues strobing across beat intervals
+        # 3. Heavy sustained sub-bass pulses cleanly at beat pace, then returns to true black in gaps
         sub_sustain = (np.sin(2 * np.pi * 55.0 * t) * 0.85).astype(np.float32)
+        bd.process_audio(sub_sustain)
         bd.last_kick_time = time.time() - 0.5
         sustain_res = bd.process_audio(sub_sustain)
         self.assertTrue(sustain_res["is_kick"])
         self.assertTrue(sustain_res["is_808"])
+
+        # Immediate next frame inside cooldown must stay gated & render black once flash decays
+        sustain_gap = bd.process_audio(sub_sustain)
+        self.assertFalse(sustain_gap["is_kick"])
+        vis = VisualizerEngine(1280, 720)
+        vis.set_engine(MODE_COLORS_3_0)
+        rgb_gap, eff_gap = vis._calc_color_and_intensity(vis.current_color, 0.0, sustain_gap)
+        self.assertEqual(eff_gap, 0.0)
+        self.assertEqual(rgb_gap, (0, 0, 0))
+
+        # Cover Art mode paired with colors3.0 engine also goes cleanly to black between hits
+        vis.set_mode("[ALBUM] Cover Art Sync")
+        vis.engine_name = MODE_COLORS_3_0
+        rgb_art_gap, eff_art_gap = vis._calc_color_and_intensity(vis.current_color, 0.0, sustain_gap)
+        self.assertEqual(eff_art_gap, 0.0)
+        self.assertEqual(rgb_art_gap, (0, 0, 0))
 
     def test_api_bpm_lock_and_autocorr_fallback(self):
         bd = BeatDetector(sample_rate=SAMPLE_RATE, chunk_size=CHUNK_SIZE)

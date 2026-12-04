@@ -616,17 +616,19 @@ class BeatDetector:
                 kick_strength = max(kick_strength, min(1.0, max(0.65, float(curr_sub_bass * 1.8))))
                 self.last_808_time = now
 
-        # Sustained Heavy Bass Strobe (colors3.0): keep rhythmic strobing active during long 808s & heavy basslines
+        # Sustained Heavy Bass Strobe (colors3.0): trigger only on dominant heavy sub-bass with clean black gaps
         if is_c3_active and not is_kick_beat:
-            sustain_cd = max(0.16, min(0.32, beat_period * 0.50)) if eff_bpm > 45.0 else 0.22
+            sustain_cd = max(0.32, min(0.60, beat_period)) if eff_bpm > 45.0 else 0.36
             heavy_bass_sustain = (
-                (curr_sub_bass > 0.11 and curr_sub_bass > curr_mid * 0.85)
-                or (curr_bass > 0.16 and curr_bass > curr_mid * 0.95)
+                curr_sub_bass > 0.22
+                and curr_sub_bass > curr_mid * 1.35
+                and self.sub_bass_level > 0.65
+                and raw_rms > 0.03
             )
             if heavy_bass_sustain and (now - self.last_kick_time >= sustain_cd):
-                is_808 = (curr_sub_bass > 0.11)
+                is_808 = True
                 is_kick_beat = True
-                kick_strength = max(0.70, min(1.0, float(max(curr_sub_bass * 2.2, curr_bass * 1.8))))
+                kick_strength = max(0.75, min(1.0, float(curr_sub_bass * 2.2)))
 
         if is_kick_beat:
             self.last_kick_time = now

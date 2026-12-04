@@ -1099,25 +1099,22 @@ class VisualizerEngine:
             else:
                 eff_intensity = ambient_floor  # Pure black unless sustaining heavy sub-bass
         elif self.mode == MODE_ALBUM_ART:
-            # Album art sync: explosive saturated flashes of album colors with restrained ambient bed in colors3.0
-            amb_scale = 0.22 if self.is_colors_3_0_active() else 0.35
+            # Album art sync: true black blackout between hits in colors3.0, subtle ambient bed in colors2.0
+            amb_scale = 0.0 if self.is_colors_3_0_active() else 0.35
             if chopped_intensity > 0.01:
                 eff_intensity = min(1.0, chopped_intensity * 1.30)
             else:
                 eff_intensity = ambient_floor * amb_scale
         elif self.mode == MODE_COLORS_3_0:
-            # colors3.0 Beat-Lock & Drop Impact: dark headroom between hits, with rhythmic sustain pulse on heavy bass
+            # colors3.0 Beat-Lock & Drop Impact: true black blackout between hits, drops, and bass pulses
             if burst_chopped_off and not self.safe_mode:
                 eff_intensity = 0.0
             else:
                 drum_strike = max(chopped_intensity, self.snare_intensity * 0.90, self.drop_intensity)
-                sub_sustain = float(audio_state.get("sub_bass_level", 0.0) or 0.0)
                 if drum_strike > 0.02:
                     eff_intensity = min(1.0, drum_strike * 1.35)
-                elif sub_sustain > 0.48:
-                    eff_intensity = min(0.45, (sub_sustain - 0.40) * 0.75)
                 else:
-                    eff_intensity = ambient_floor * (0.06 if self.is_chorus_active else 0.03)
+                    eff_intensity = 0.0
         elif self.mode == MODE_HARD_STROBE:
             # Classic concert strobe: deep contrast with pitch black between beats
             if chopped_intensity > 0.01:

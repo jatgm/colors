@@ -275,7 +275,7 @@ class PopoutConsoleWindow:
             self._last_snapshot = snapshot
             if self._proc is None or self._proc.poll() is not None:
                 return
-            if (now - self._last_push_time) < 0.015:
+            if (now - self._last_push_time) < 0.004:
                 return
             self._last_push_time = now
             self._pending_snapshot = snapshot
@@ -338,6 +338,11 @@ def _draw_worker_canvas(canvas, snap, hist):
         canvas.create_text(s_x0 + 4, (hit_top + hit_bot) // 2, text="HITS:", fill="#78a8d8", font=("Consolas", 7), anchor="w")
         canvas.create_text(r_x0, 14, text="24-BAND SPECTRUM + 12-SEMITONE CHROMA", fill="#6ed0ff", font=("Consolas", 8), anchor="w")
 
+        grid_lines = [
+            [canvas.create_line(0, 0, 0, 0, fill="#123848", state="hidden"), "#123848", False, None]
+            for _ in range(120)
+        ]
+
         line_th = canvas.create_line(0, 0, 0, 0, fill="#ff9224", width=1)
         line_mf = canvas.create_line(0, 0, 0, 0, fill="#48ff98", width=1)
         line_bf = canvas.create_line(0, 0, 0, 0, fill="#00f0ff", width=2)
@@ -348,7 +353,7 @@ def _draw_worker_canvas(canvas, snap, hist):
         for b in range(24):
             bx = r_x0 + b * (bw + 2)
             col = "#b450ff" if b < 4 else ("#00dcff" if b < 9 else ("#28e68c" if b < 15 else ("#ffd728" if b < 20 else "#ff50d2")))
-            spec_rects.append((canvas.create_rectangle(bx, sp_bot, bx + bw, sp_bot, fill=col, outline=""), bx, bx + bw))
+            spec_rects.append([canvas.create_rectangle(bx, sp_bot, bx + bw, sp_bot, fill=col, outline=""), bx, bx + bw, -1])
 
         ch_w = max(8, (r_w - 11 * 3) // 12)
         chroma_items = []
@@ -356,18 +361,13 @@ def _draw_worker_canvas(canvas, snap, hist):
             cx = r_x0 + p * (ch_w + 3)
             rect_id = canvas.create_rectangle(cx, ch_bot - 2, cx + ch_w, ch_bot, fill="#2a4c70", outline="")
             txt_id = canvas.create_text(cx + ch_w // 2, h - 13, text=NOTE_NAMES[p], fill="#7090b0", font=("Consolas", 7))
-            chroma_items.append((rect_id, txt_id, cx, cx + ch_w))
+            chroma_items.append([rect_id, txt_id, cx, cx + ch_w, "#2a4c70", "#7090b0", -1])
 
         hit_slots = []
         for _ in range(28):
             h_bg = canvas.create_rectangle(0, 0, 0, 0, fill="#00d278", outline="", state="hidden")
             h_tx = canvas.create_text(0, 0, text="", fill="#08140c", font=("Consolas", 7, "bold"), state="hidden")
-            hit_slots.append([h_bg, h_tx, "", "", False])
-
-        grid_lines = [
-            [canvas.create_line(0, 0, 0, 0, fill="#123848", state="hidden"), "#123848", False]
-            for _ in range(120)
-        ]
+            hit_slots.append([h_bg, h_tx, "", "", False, None])
 
         cache = {
             "size": (w, h),
@@ -377,7 +377,7 @@ def _draw_worker_canvas(canvas, snap, hist):
             "line_out": line_out,
             "out_color": "#00f0ff",
             "spec_rects": spec_rects,
-            "chroma_items": [[rid, tid, cx0, cx1, "#2a4c70", "#7090b0"] for (rid, tid, cx0, cx1) in chroma_items],
+            "chroma_items": chroma_items,
             "hit_slots": hit_slots,
             "grid_lines": grid_lines,
         }
@@ -406,7 +406,9 @@ def _draw_worker_canvas(canvas, snap, hist):
             if (itm["is_downbeat"] or itm["is_backbeat"]) and used_grids < len(grid_lines):
                 g_col = "#123848" if itm["is_downbeat"] else "#282414"
                 slot = grid_lines[used_grids]
-                canvas.coords(slot[0], xi, up_top, xi, low_bot)
+                if slot[3] != xi:
+                    canvas.coords(slot[0], xi, up_top, xi, low_bot)
+                    slot[3] = xi
                 if slot[1] != g_col:
                     canvas.itemconfig(slot[0], fill=g_col)
                     slot[1] = g_col
@@ -434,8 +436,10 @@ def _draw_worker_canvas(canvas, snap, hist):
             if badge and xi >= hit_min_x and (xi - last_hit_x) >= 18 and used_hits < len(hit_slots):
                 b_txt, b_bg, b_fg = badge
                 hs = hit_slots[used_hits]
-                canvas.coords(hs[0], xi - 16, hit_top + 2, xi + 16, hit_bot - 2)
-                canvas.coords(hs[1], xi, (hit_top + hit_bot) // 2)
+                if hs[5] != xi:
+                    canvas.coords(hs[0], xi - 16, hit_top + 2, xi + 16, hit_bot - 2)
+                    canvas.coords(hs[1], xi, (hit_top + hit_bot) // 2)
+                    hs[5] = xi
                 if hs[2] != b_bg or not hs[4]:
                     canvas.itemconfig(hs[0], fill=b_bg, state="normal")
                     hs[2] = b_bg
@@ -448,20 +452,16 @@ def _draw_worker_canvas(canvas, snap, hist):
 
         if len(pts_th) >= 4:
             canvas.coords(cache["line_th"], *pts_th)
-            canvas.tag_raise(cache["line_th"])
         if len(pts_mf) >= 4:
             canvas.coords(cache["line_mf"], *pts_mf)
-            canvas.tag_raise(cache["line_mf"])
         if len(pts_bf) >= 4:
             canvas.coords(cache["line_bf"], *pts_bf)
-            canvas.tag_raise(cache["line_bf"])
         if len(pts_out) >= 4:
             canvas.coords(cache["line_out"], *pts_out)
             out_col = hist[-1]["color"]
             if cache["out_color"] != out_col:
                 canvas.itemconfig(cache["line_out"], fill=out_col)
                 cache["out_color"] = out_col
-            canvas.tag_raise(cache["line_out"])
 
     for g_idx in range(used_grids, len(grid_lines)):
         slot = grid_lines[g_idx]
@@ -478,21 +478,26 @@ def _draw_worker_canvas(canvas, snap, hist):
 
     bars = snap["spectrum_bars"]
     sp_span = max(1, sp_bot - sp_top)
-    for b, (rid, bx0, bx1) in enumerate(cache["spec_rects"]):
+    for b, s_item in enumerate(cache["spec_rects"]):
+        rid, bx0, bx1, prev_bh = s_item
         bh = int(min(1.0, max(0.0, bars[b])) * sp_span)
-        canvas.coords(rid, bx0, sp_bot - bh, bx1, sp_bot)
+        if bh != prev_bh:
+            canvas.coords(rid, bx0, sp_bot - bh, bx1, sp_bot)
+            s_item[3] = bh
 
     chroma = snap["chroma"]
     top_p = snap["pitch_idx"]
     sec_p = snap["sec_pitch_idx"]
     ch_span = max(2, ch_bot - ch_top)
     for p, item in enumerate(cache["chroma_items"]):
-        rid, tid, cx0, cx1, prev_pc, prev_tc = item
+        rid, tid, cx0, cx1, prev_pc, prev_tc, prev_ch = item
         cval = min(1.0, max(0.0, chroma[p] * 3.0))
         ch_h = max(2, int(cval * ch_span))
         p_col = "#00ffbe" if p == top_p else ("#ff6ee0" if p == sec_p else "#2a4c70")
         t_col = "#ffffff" if p in (top_p, sec_p) else "#7090b0"
-        canvas.coords(rid, cx0, ch_bot - ch_h, cx1, ch_bot)
+        if ch_h != prev_ch:
+            canvas.coords(rid, cx0, ch_bot - ch_h, cx1, ch_bot)
+            item[6] = ch_h
         if prev_pc != p_col:
             canvas.itemconfig(rid, fill=p_col)
             item[4] = p_col
@@ -526,6 +531,17 @@ def _boost_windows_worker_scheduling():
 
 def _run_popout_worker():
     _boost_windows_worker_scheduling()
+    winmm_proc = None
+    timer_1ms = False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            winmm_proc = ctypes.WinDLL("winmm")
+            if winmm_proc.timeBeginPeriod(1) == 0:
+                timer_1ms = True
+        except Exception:
+            winmm_proc = None
+    from display_manager import get_hwnd_refresh_rate, query_windows_displays
     import tkinter as tk
     from tkinter import scrolledtext
 
@@ -856,11 +872,43 @@ def _run_popout_worker():
                 log_box.see("end")
                 log_box.configure(state="disabled")
 
-        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
-        root.after(max(4, 16 - elapsed_ms), refresh)
+        if sys.platform == "win32":
+            pass
+        now_t = time.perf_counter()
+        if (now_t - pacing["last_hz_check"]) >= 0.45:
+            pacing["last_hz_check"] = now_t
+            try:
+                pacing["target_hz"] = float(get_hwnd_refresh_rate(root.winfo_id(), fallback=pacing["fallback_hz"]))
+            except Exception:
+                pass
 
-    root.after(16, refresh)
-    root.mainloop()
+        period_s = 1.0 / max(30.0, pacing["target_hz"])
+        pacing["next_t"] += period_s
+        now_after = time.perf_counter()
+        if pacing["next_t"] < now_after - period_s:
+            pacing["next_t"] = now_after + period_s
+        wait_ms = max(1, int((pacing["next_t"] - now_after) * 1000))
+        root.after(wait_ms, refresh)
+
+    disps = query_windows_displays()
+    default_hz = max((d["hz"] for d in disps if d.get("hz", 0) > 0), default=165)
+    root.update_idletasks()
+    init_hz = get_hwnd_refresh_rate(root.winfo_id(), fallback=default_hz)
+    pacing = {
+        "target_hz": float(init_hz),
+        "fallback_hz": int(default_hz),
+        "next_t": time.perf_counter(),
+        "last_hz_check": time.perf_counter(),
+    }
+    root.after(1, refresh)
+    try:
+        root.mainloop()
+    finally:
+        if timer_1ms and winmm_proc is not None:
+            try:
+                winmm_proc.timeEndPeriod(1)
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

@@ -111,6 +111,44 @@ def query_windows_displays():
     return displays
 
 
+def get_hwnd_refresh_rate(hwnd, fallback=165):
+    """Query the exact hardware refresh rate (e.g. 165 or 144 Hz) of the monitor hosting hwnd."""
+    if sys.platform != "win32" or user32 is None or not hwnd:
+        return fallback
+    try:
+        from ctypes import wintypes
+
+        class RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", wintypes.LONG),
+                ("top", wintypes.LONG),
+                ("right", wintypes.LONG),
+                ("bottom", wintypes.LONG),
+            ]
+
+        class MONITORINFOEXW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", RECT),
+                ("rcWork", RECT),
+                ("dwFlags", wintypes.DWORD),
+                ("szDevice", ctypes.c_wchar * 32),
+            ]
+
+        hmon = user32.MonitorFromWindow(ctypes.c_void_p(int(hwnd)), 2)  # MONITOR_DEFAULTTONEAREST
+        if hmon:
+            mi = MONITORINFOEXW()
+            mi.cbSize = ctypes.sizeof(mi)
+            if user32.GetMonitorInfoW(ctypes.c_void_p(hmon), ctypes.byref(mi)):
+                dev = str(mi.szDevice)
+                for disp in query_windows_displays():
+                    if disp["device"] == dev and disp.get("hz", 0) > 0:
+                        return int(disp["hz"])
+    except Exception:
+        pass
+    return fallback
+
+
 def _create_display_surface(size, flags, display=None, vsync=1):
     """
     Creates Pygame display surface with hardware vsync support and graceful fallback.
@@ -280,8 +318,8 @@ class DisplayManager:
         rates = [m.refresh_rate for m in self.monitors if getattr(m, 'refresh_rate', 0) > 0]
         return max(rates, default=165)
 
-    def get_active_refresh_rate(self):
-        """Return refresh rate target for current display arrangement mode."""
+    def get_active_refresh_rate(self, hwnd=None):
+        """Return refresh rate target for current display arrangement mode or active window monitor."""
         if self.current_mode == self.MODE_DUAL_SPAN:
             return self.get_max_refresh_rate()
         elif self.current_mode == self.MODE_MONITOR_1:
@@ -289,8 +327,9 @@ class DisplayManager:
         elif self.current_mode == self.MODE_MONITOR_2:
             return self.monitors[1].refresh_rate if len(self.monitors) >= 2 else (self.monitors[0].refresh_rate if self.monitors else 165)
         else:
-            # Windowed mode
-            return self.monitors[0].refresh_rate if self.monitors else 165
+            # Windowed mode dynamically matches whichever monitor currently hosts the window (e.g. 165Hz vs 144Hz)
+            fb = self.monitors[0].refresh_rate if self.monitors else 165
+            return get_hwnd_refresh_rate(hwnd, fallback=fb) if hwnd else fb
 
     def get_monitor_for_point(self, x, y):
         """Return the MonitorInfo that contains the given coordinate, or monitor 0."""

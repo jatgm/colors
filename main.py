@@ -49,7 +49,11 @@ class ColorsApp:
         # Display manager for multi-monitor setup
         self.display_mgr = DisplayManager()
         self.screen, self.screen_w, self.screen_h, self.is_dual = self.display_mgr.apply_current_mode()
-        self.fps_cap = self.display_mgr.get_active_refresh_rate()
+        try:
+            self._hwnd = pygame.display.get_wm_info().get("window")
+        except Exception:
+            self._hwnd = None
+        self.fps_cap = self.display_mgr.get_active_refresh_rate(hwnd=self._hwnd)
 
         initial_mon = self.display_mgr.monitors[0].rect if self.display_mgr.monitors else None
 
@@ -135,7 +139,11 @@ class ColorsApp:
 
     def on_display_mode_change(self):
         self.screen, self.screen_w, self.screen_h, self.is_dual = self.display_mgr.apply_current_mode()
-        self.fps_cap = self.display_mgr.get_active_refresh_rate()
+        try:
+            self._hwnd = pygame.display.get_wm_info().get("window")
+        except Exception:
+            self._hwnd = None
+        self.fps_cap = self.display_mgr.get_active_refresh_rate(hwnd=self._hwnd)
         self.visualizer.resize(self.screen_w, self.screen_h)
         initial_mon = self.display_mgr.monitors[0].rect if self.display_mgr.monitors else None
         self.hud.resize(self.screen_w, self.screen_h, initial_mon)
@@ -180,6 +188,7 @@ class ColorsApp:
         last_perf = time.perf_counter()
         next_frame_t = last_perf
         last_host_sync_time = 0.0
+        last_hz_check_time = 0.0
 
         try:
             while self.running:
@@ -510,10 +519,16 @@ class ColorsApp:
                     self.media_mgr,
                 )
 
-                # 4b. Stream deep telemetry to popped-out console window (~60 Hz) asynchronously
+                # Dynamically match Windowed monitor refresh rate (165Hz vs 144Hz) if window moved
+                if self.display_mgr.current_mode == DisplayManager.MODE_WINDOWED and (now_perf - last_hz_check_time >= 0.50):
+                    last_hz_check_time = now_perf
+                    self.fps_cap = self.display_mgr.get_active_refresh_rate(hwnd=getattr(self, "_hwnd", None))
+
+                # 4b. Stream deep telemetry to popped-out console window at monitor refresh rate (~144/165 Hz)
                 pop_open = self.console_popout.is_open()
                 self.hud.console_popped_out = pop_open
-                if pop_open and (now_perf - self.last_popout_push >= 0.016):
+                push_interval = 1.0 / max(60.0, float(getattr(self, "fps_cap", FPS_CAP) or FPS_CAP))
+                if pop_open and (now_perf - self.last_popout_push >= push_interval):
                     self.last_popout_push = now_perf
                     snap = PopoutConsoleWindow.build_snapshot(
                         audio_state=audio_state,

@@ -97,6 +97,23 @@ class TestScreenTearingAndDisplayRefresh(unittest.TestCase):
             self.assertGreater(m.height, 0)
             self.assertGreater(m.refresh_rate, 0)
 
+    def test_windowed_hwnd_refresh_rate_follows_monitor(self):
+        """Verify Windowed mode queries the hosting monitor refresh rate via HWND when provided."""
+        from display_manager import get_hwnd_refresh_rate
+        disp = DisplayManager()
+        disp.monitors = [
+            MonitorInfo(0, 0, 0, 1920, 1080, refresh_rate=165),
+            MonitorInfo(1, 1920, 0, 3840, 1080, refresh_rate=144),
+        ]
+        disp.available_modes = [DisplayManager.MODE_WINDOWED]
+        disp.set_display_mode(DisplayManager.MODE_WINDOWED)
+
+        with patch("display_manager.get_hwnd_refresh_rate", return_value=144) as mock_hz:
+            self.assertEqual(disp.get_active_refresh_rate(hwnd=12345), 144)
+            mock_hz.assert_called_once_with(12345, fallback=165)
+
+        self.assertIsInstance(get_hwnd_refresh_rate(0, fallback=165), int)
+
 
 class TestLegibleTypographyAndLayout(unittest.TestCase):
     @classmethod

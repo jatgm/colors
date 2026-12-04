@@ -2381,7 +2381,7 @@ class HUD:
         if (
             self._console_surf is not None
             and self._console_cache_key == cache_key
-            and (now_c - self._console_cache_t < 0.015)
+            and (now_c - self._console_cache_t < 0.005)
         ):
             screen.blit(self._console_surf, (self.console_rect.x, self.console_rect.y))
             return

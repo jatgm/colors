@@ -529,6 +529,7 @@ class VisualizerEngine:
             "is_snare": bool(audio_state.get("is_snare", False)),
             "is_hihat": bool(audio_state.get("is_hihat", False)),
             "is_drop": bool(audio_state.get("is_drop", False)),
+            "is_melodic": bool(audio_state.get("is_melodic", False)),
             "is_paused": bool(audio_state.get("is_paused", False)),
             "music_energy": round(float(self.music_energy), 3),
         }
@@ -767,9 +768,12 @@ class VisualizerEngine:
         else:
             self.kick_intensity_right = 1.0
 
-        # Advance colors with high contrast and melody pitch alignment
+        # Advance colors and arm peripheral flash
+        self._advance_hit_palette_and_peripherals(hold_scale=1.0)
+
+    def _advance_hit_palette_and_peripherals(self, hold_scale=1.0):
+        """Advance current/secondary strobe palette colors and arm synchronized peripheral flash."""
         if self.mode in (MODE_STROBE_2_0, MODE_COLORS_3_0):
-            # Mode 2.0: Synchronize color selection with melody pitch and harmonic downbeat progression
             pal_len = len(self.palette_colors)
             pitch_idx = getattr(self, "current_pitch_idx", 0)
             pitch_offset = int((pitch_idx / 12.0) * pal_len)
@@ -777,7 +781,6 @@ class VisualizerEngine:
             base_idx = (self.color_step + pitch_offset) % pal_len
             self.current_color = self.palette_colors[base_idx]
 
-            # In chorus: high-contrast complementary interval
             if self.mode == MODE_COLORS_3_0 and not self.overdrive_mode:
                 if getattr(self, "is_chorus_active", False):
                     sec_step = max(1, pal_len // 2)
@@ -830,7 +833,7 @@ class VisualizerEngine:
 
         # Arm peripheral flash scaled to current screen decay_rate
         self.peripheral_flash_id += 1
-        self.peripheral_flash_until = time.perf_counter() + self._get_peripheral_hold_duration(1.0)
+        self.peripheral_flash_until = time.perf_counter() + self._get_peripheral_hold_duration(hold_scale)
         if self.mode == MODE_MONOCHROME:
             self.peripheral_flash_color_left = (255, 255, 255)
             self.peripheral_flash_color_right = (255, 255, 255)
@@ -848,6 +851,19 @@ class VisualizerEngine:
                 if self.dual_scheme in (DUAL_SCHEME_CONTRAST, DUAL_SCHEME_ALTERNATING)
                 else self.current_color
             )
+
+    def trigger_melodic(self, strength=0.78):
+        """Trigger clean non-percussive instrument note pulse (piano/guitar/synth) when no drums are present."""
+        self.music_energy = max(self.music_energy, 0.5)
+        self.is_audio_silent = False
+        level = max(0.55, min(0.95, float(strength)))
+        self.kick_intensity = max(self.kick_intensity, level)
+        self.kick_intensity_left = max(self.kick_intensity_left, level)
+        self.kick_intensity_right = max(self.kick_intensity_right, level)
+        self.kick_hold_timer = max(self.kick_hold_timer, 0.042)
+        self.burst_remaining = 0
+        self.burst_is_on = True
+        self._advance_hit_palette_and_peripherals(hold_scale=0.85)
 
     def trigger_snare(self, strength=1.0):
         """Trigger snare/clap accent flash."""
@@ -974,6 +990,17 @@ class VisualizerEngine:
                     self.trigger_snare(audio_state.get("snare_strength", 1.0))
                 if audio_state.get("is_hihat", False) and (self.mode not in (MODE_STROBE_2_0, MODE_COLORS_3_0)) and not self.is_colors_3_0_active():
                     self.trigger_hihat()
+                if (
+                    audio_state.get("is_melodic", False)
+                    and self.is_colors_3_0_active()
+                    and not (
+                        audio_state.get("is_drop", False)
+                        or audio_state.get("is_kick", False)
+                        or audio_state.get("is_808", False)
+                        or audio_state.get("is_snare", False)
+                    )
+                ):
+                    self.trigger_melodic(audio_state.get("melodic_strength", 0.78))
 
         # Stroboscopic Multi-Pulse Burst Generator
         if self.burst_remaining > 0:

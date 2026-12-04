@@ -74,6 +74,9 @@ class BeatDetector:
         self.kick_flux_history = deque(maxlen=history_len)
         self.kick_energy_history = deque(maxlen=history_len)
         self.bass_flux_history = deque(maxlen=history_len)
+        self.mid_flux_history = deque(maxlen=history_len)
+        self.mid_energy_history = deque(maxlen=history_len)
+        self.melodic_flux_history = deque(maxlen=history_len)
         self.high_flux_history = deque(maxlen=history_len)
         self.hihat_flux_history = deque(maxlen=history_len)
         self.total_energy_history = deque(maxlen=history_len)
@@ -83,15 +86,20 @@ class BeatDetector:
         self.prev_sub_bass_energy = 0.0
         self.prev_kick_punch_energy = 0.0
         self.prev_bass_energy = 0.0
+        self.prev_mid_energy = 0.0
         self.prev_high_energy = 0.0
         self.prev_hihat_energy = 0.0
         self.prev_total_energy = 0.0
+        self.prev_melodic_spec = None
+        self.prev_raw_rms = 0.0
 
         # Beat detection cooldowns
         self.last_kick_time = 0.0
         self.last_snare_time = 0.0
         self.last_hihat_time = 0.0
         self.last_drop_time = 0.0
+        self.last_drum_time = 0.0
+        self.last_melodic_time = 0.0
 
         # Overdrive / Crazy Mode toggle & Active Engine Mode ("colors3.0", "colors2.0", "colors1.0")
         self.overdrive_mode = False
@@ -320,13 +328,19 @@ class BeatDetector:
             self.prev_sub_bass_energy = 0.0
             self.prev_kick_punch_energy = 0.0
             self.prev_bass_energy = 0.0
+            self.prev_mid_energy = 0.0
             self.prev_high_energy = 0.0
             self.prev_hihat_energy = 0.0
             self.prev_total_energy = 0.0
+            self.prev_melodic_spec = None
+            self.prev_raw_rms = 0.0
             self.sub_flux_history.append(0.0)
             self.kick_flux_history.append(0.0)
             self.kick_energy_history.append(0.0)
             self.bass_flux_history.append(0.0)
+            self.mid_flux_history.append(0.0)
+            self.mid_energy_history.append(0.0)
+            self.melodic_flux_history.append(0.0)
             self.high_flux_history.append(0.0)
             self.hihat_flux_history.append(0.0)
             self.total_energy_history.append(0.0)
@@ -339,9 +353,11 @@ class BeatDetector:
                 "is_snare": False,
                 "is_hihat": False,
                 "is_drop": False,
+                "is_melodic": False,
                 "kick_strength": 0.0,
                 "snare_strength": 0.0,
                 "drop_strength": 0.0,
+                "melodic_strength": 0.0,
                 "beat_phase": 0.0,
                 "is_downbeat": False,
                 "is_backbeat": False,
@@ -425,6 +441,7 @@ class BeatDetector:
         sub_flux = max(0.0, curr_sub_bass - self.prev_sub_bass_energy)
         kick_flux = max(0.0, curr_kick - self.prev_kick_punch_energy)
         bass_flux = max(0.0, curr_bass - self.prev_bass_energy)
+        mid_flux = max(0.0, curr_mid - self.prev_mid_energy)
         high_flux = max(0.0, curr_high - self.prev_high_energy)
         hihat_flux = max(0.0, curr_hihat - self.prev_hihat_energy)
         total_flux = max(0.0, curr_total - self.prev_total_energy)
@@ -432,15 +449,34 @@ class BeatDetector:
         self.prev_sub_bass_energy = curr_sub_bass
         self.prev_kick_punch_energy = curr_kick
         self.prev_bass_energy = curr_bass
+        self.prev_mid_energy = curr_mid
         self.prev_high_energy = curr_high
         self.prev_hihat_energy = curr_hihat
         self.prev_total_energy = curr_total
+
+        m_start = max(1, self.mid_bins[0])
+        m_end = min(len(fft_mag), max(m_start + 1, self.high_bins[1]))
+        mel_spec = fft_mag[m_start:m_end]
+        if self.prev_melodic_spec is not None and len(self.prev_melodic_spec) == len(mel_spec):
+            mel_diff = np.maximum(0.0, mel_spec - self.prev_melodic_spec)
+            bin_mel_flux = float(np.sqrt(np.mean(mel_diff ** 2)))
+        else:
+            bin_mel_flux = 0.0
+        self.prev_melodic_spec = mel_spec.copy()
+        raw_surge = (raw_rms > max(0.015, self.prev_raw_rms * 1.40))
+        self.prev_raw_rms = raw_rms
+
+        melodic_energy = curr_mid * 0.85 + curr_high * 0.55
+        melodic_flux = mid_flux * 0.85 + high_flux * 0.55 + bin_mel_flux * 1.60 + (0.045 if (raw_surge and curr_mid > 0.030) else 0.0)
 
         self.sub_flux_history.append(sub_flux)
         self.sub_energy_history.append(curr_sub_bass)
         self.kick_flux_history.append(kick_flux)
         self.kick_energy_history.append(curr_kick)
         self.bass_flux_history.append(bass_flux)
+        self.mid_flux_history.append(mid_flux)
+        self.mid_energy_history.append(curr_mid)
+        self.melodic_flux_history.append(melodic_flux)
         self.high_flux_history.append(high_flux)
         self.hihat_flux_history.append(hihat_flux)
         self.total_energy_history.append(curr_total)
@@ -734,6 +770,42 @@ class BeatDetector:
                     self._last_drop_log = now
                     self._log_event(f"[DROP] explosive bass surge {curr_bass:.2f} > avg {avg_tot:.2f}")
 
+        # 9b. Drum Priority & Melodic Instrument Fallback (colors3.0 only)
+        # Prioritize drums whenever kicks/808s/snares/drops are active; only when no drums are detected
+        # recently (>= 1.35s) fall back to mid+high note onsets (e.g. piano/guitar/synth intros).
+        if is_kick_beat or is_snare_beat or is_drop:
+            self.last_drum_time = now
+
+        is_melodic_beat = False
+        melodic_strength = 0.0
+        drums_active = (
+            is_kick_beat
+            or is_snare_beat
+            or is_drop
+            or ((now - self.last_drum_time) < 1.35)
+        )
+        if is_c3_active and not drums_active and len(self.melodic_flux_history) >= 4:
+            mel_med = float(np.median(self.melodic_flux_history))
+            mel_mean = float(np.mean(self.melodic_flux_history))
+            mel_std = float(np.std(self.melodic_flux_history))
+            sens = max(0.25, float(self.user_sensitivity))
+            mel_thresh = max(0.018, mel_med * 2.2, mel_mean + (0.85 / sens) * mel_std)
+            mel_cd = max(0.22, min(0.42, beat_period * 0.55)) if eff_bpm > 45.0 else 0.24
+            has_mid_instrument_body = (curr_mid > 0.030) and ((mid_flux > 0.012) or (bin_mel_flux > 0.012) or raw_surge) and (melodic_energy > curr_sub_bass * 1.10)
+            if (
+                has_mid_instrument_body
+                and melodic_flux > mel_thresh
+                and melodic_energy > 0.055
+                and (now - self.last_melodic_time >= mel_cd)
+            ):
+                is_melodic_beat = True
+                self.last_melodic_time = now
+                melodic_strength = min(0.92, max(0.55, float(melodic_flux / max(1e-4, mel_thresh * 1.9))))
+                if (now - getattr(self, "_last_melodic_log", 0.0)) >= 0.25:
+                    self._last_melodic_log = now
+                    note_lbl = self.note_names[self.dominant_pitch_idx] if self.dominant_pitch_idx < len(self.note_names) else "?"
+                    self._log_event(f"[MELODIC] no drums -> {note_lbl} onset {melodic_flux:.3f} > thresh {mel_thresh:.3f}")
+
         # 10. Perceptual Loudness Curve for Visual Meters (Power curve mapping)
         # Raw RMS energies map into punchy 0% - 100% meter heights
         target_sub = min(1.0, float((curr_sub_bass * 2.8) ** 0.55))
@@ -939,9 +1011,11 @@ class BeatDetector:
             "is_snare": is_snare_beat,
             "is_hihat": False if is_c3_active else is_hihat_beat,
             "is_drop": is_drop,
+            "is_melodic": is_melodic_beat,
             "kick_strength": float(kick_strength),
             "snare_strength": float(snare_strength),
             "drop_strength": float(drop_strength),
+            "melodic_strength": float(melodic_strength),
             "beat_phase": float(self.beat_phase),
             "is_downbeat": bool(self.is_on_grid_downbeat),
             "is_backbeat": bool(self.is_on_grid_backbeat),

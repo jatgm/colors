@@ -240,6 +240,52 @@ class TestEngine3Colors30(unittest.TestCase):
             calls = [c[0][2] for c in spy_btn.call_args_list if c[0][1] == hud.btn_engine]
             self.assertEqual(calls, ["ENG: colors3.0"])
 
+    def test_colors_3_0_piano_melodic_fallback_with_drum_priority(self):
+        bd = BeatDetector(sample_rate=SAMPLE_RATE, chunk_size=CHUNK_SIZE)
+        bd.set_engine_mode("colors3.0")
+        t = np.linspace(0, CHUNK_SIZE / SAMPLE_RATE, CHUNK_SIZE, endpoint=False)
+
+        # Warm quiet decay baseline (no drums for >> 1.35s)
+        bd.last_drum_time = 0.0
+        soft_tail = (np.sin(2 * np.pi * 659.25 * t) * 0.03).astype(np.float32)
+        for _ in range(10):
+            r = bd.process_audio(soft_tail)
+            self.assertFalse(r["is_kick"])
+            self.assertFalse(r["is_melodic"])
+
+        # Exposed piano note strike (E5 = 659Hz + harmonics in mid/high, zero bass)
+        piano_hit = (
+            np.sin(2 * np.pi * 659.25 * t) * 0.45
+            + np.sin(2 * np.pi * 1318.5 * t) * 0.22
+            + np.sin(2 * np.pi * 1977.8 * t) * 0.10
+        ).astype(np.float32)
+        res_note1 = bd.process_audio(piano_hit)
+        self.assertTrue(res_note1["is_melodic"], "Expected Engine 3 to detect solo piano intro note when no drums present")
+
+        # Pure 10kHz hi-hat sizzle must still be ignored by melodic fallback
+        bd.last_melodic_time = 0.0
+        hihat_wave = (np.sin(2 * np.pi * 10000.0 * t) * 0.45).astype(np.float32)
+        for _ in range(5):
+            self.assertFalse(bd.process_audio(hihat_wave)["is_melodic"])
+
+        # Visualizer flashes cleanly on melodic note without screen shake
+        vis = VisualizerEngine(1280, 720)
+        vis.set_engine(MODE_COLORS_3_0)
+        vis.set_mode("[ALBUM] Cover Art Sync")
+        vis.peripheral_flash_until = 0.0
+        vis.update(0.016, res_note1)
+        self.assertGreater(vis.kick_intensity, 0.5)
+        self.assertGreater(vis.peripheral_flash_until, 0.0)
+        self.assertEqual(vis.shake_decay, 0.0)
+
+        # Once drums arrive, drum priority suppresses melodic triggers inside the 1.35s drum window
+        bd.last_drum_time = time.time()
+        bd.last_melodic_time = 0.0
+        for _ in range(6):
+            bd.process_audio(soft_tail)
+        res_during_drums = bd.process_audio(piano_hit)
+        self.assertFalse(res_during_drums["is_melodic"], "Drums must suppress melodic fallback while active")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,6 +79,7 @@ class AudioCaptureManager:
             "is_snare": False,
             "is_hihat": False,
             "is_drop": False,
+            "is_melodic": False,
             "sub_bass_level": 0.0,
             "bass_level": 0.0,
             "mid_level": 0.0,
@@ -313,6 +314,7 @@ class AudioCaptureManager:
             self.latest_state["is_snare"] = False
             self.latest_state["is_hihat"] = False
             self.latest_state["is_drop"] = False
+            self.latest_state["is_melodic"] = False
             return state
 
     def _reset_to_silence(self):
@@ -323,6 +325,8 @@ class AudioCaptureManager:
             self.latest_state["is_snare"] = False
             self.latest_state["is_hihat"] = False
             self.latest_state["is_drop"] = False
+            self.latest_state["is_melodic"] = False
+            self.latest_state["melodic_strength"] = 0.0
             self.latest_state["sub_bass_level"] = 0.0
             self.latest_state["bass_level"] = 0.0
             self.latest_state["mid_level"] = 0.0
@@ -355,6 +359,8 @@ class AudioCaptureManager:
                 self.latest_state["is_hihat"] = True
             if result["is_drop"]:
                 self.latest_state["is_drop"] = True
+            if result.get("is_melodic"):
+                self.latest_state["is_melodic"] = True
 
             self.latest_state["sub_bass_level"] = result.get("sub_bass_level", 0.0)
             self.latest_state["bass_level"] = result["bass_level"]
@@ -370,6 +376,7 @@ class AudioCaptureManager:
             self.latest_state["kick_strength"] = result.get("kick_strength", 0.0)
             self.latest_state["snare_strength"] = result.get("snare_strength", 0.0)
             self.latest_state["drop_strength"] = result.get("drop_strength", 0.0)
+            self.latest_state["melodic_strength"] = result.get("melodic_strength", 0.0)
             self.latest_state["engine_name"] = result.get("engine_name", "colors3.0")
             self.latest_state["raw_waveform"] = waveform
             self.latest_state["raw_peak"] = result.get("raw_peak", 0.0)
@@ -521,6 +528,8 @@ class AudioCaptureManager:
                         self.latest_state["is_hihat"] = True
                     if result["is_drop"]:
                         self.latest_state["is_drop"] = True
+                    if result.get("is_melodic"):
+                        self.latest_state["is_melodic"] = True
 
                     self.latest_state["sub_bass_level"] = result.get("sub_bass_level", 0.0)
                     self.latest_state["bass_level"] = result["bass_level"]

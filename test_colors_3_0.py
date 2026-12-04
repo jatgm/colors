@@ -278,13 +278,18 @@ class TestEngine3Colors30(unittest.TestCase):
         self.assertGreater(vis.peripheral_flash_until, 0.0)
         self.assertEqual(vis.shake_decay, 0.0)
 
-        # Once drums arrive, drum priority suppresses melodic triggers inside the 1.35s drum window
+        # Once drums arrive, drum priority suppresses melodic triggers inside the BPM-derived drum window (2.5 beats)
         bd.last_drum_time = time.time()
         bd.last_melodic_time = 0.0
         for _ in range(6):
             bd.process_audio(soft_tail)
         res_during_drums = bd.process_audio(piano_hit)
         self.assertFalse(res_during_drums["is_melodic"], "Drums must suppress melodic fallback while active")
+
+        # Verify drum priority window adapts dynamically with song BPM (2.5 * beat_period)
+        bd.set_track_metadata(api_bpm=150.0, source="Test")
+        res_bpm = bd.process_audio(soft_tail)
+        self.assertAlmostEqual(res_bpm["engine_brain"]["drum_window_sec"], (60.0 / 150.0) * 2.5, places=3)
 
 
 if __name__ == "__main__":

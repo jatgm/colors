@@ -213,16 +213,55 @@ class TestKeyboardMatrixEngine(unittest.TestCase):
         self.assertEqual(tuple(matrix_dual[0, 2]), (255, 0, 0))
         self.assertEqual(tuple(matrix_dual[0, 18]), (0, 255, 0))
 
-        # Kick shockwave reaches Row 0 as radius expands across all 6 rows
+        # Kick shockwave reaches Row 0 as radius expands across all 6 rows while strobe flash is active/decaying
         eng_sw = KeyboardMatrixEngine()
-        eng_sw.generate_matrix(0.016, (200, 0, 0), (200, 0, 0), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis_c3)
+        vis_sw = {"mode": "Album Cover Art", "engine": "colors3.0", "kick_intensity": 0.9, "strobe_alpha": 0.9}
+        eng_sw.generate_matrix(0.016, (200, 0, 0), (200, 0, 0), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis_sw)
         reached_row0 = False
+        vis_decay = {"mode": "Album Cover Art", "engine": "colors3.0", "kick_intensity": 0.45, "strobe_alpha": 0.45}
         for _ in range(15):
-            m_sw, _ = eng_sw.generate_matrix(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={}, vis_state=vis_c3)
+            m_sw, _ = eng_sw.generate_matrix(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={}, vis_state=vis_decay)
             if m_sw[0, 8].max() > 0:
                 reached_row0 = True
                 break
         self.assertTrue(reached_row0, "Expected radial kick shockwave to propagate cleanly into Row 0")
+
+    def test_keyboard_ripples_while_strobing_and_cuts_black_when_screen_off(self):
+        """Verify keyboard retains ripples while strobing, then clears lingering glow immediately when everything else is black."""
+        # Strobe flash active -> kick shockwave spawns and ripples outward
+        vis_lit = {
+            "mode": "colors3.0",
+            "engine": "colors3.0",
+            "kick_intensity": 0.9,
+            "snare_intensity": 0.0,
+            "burst_remaining": 0,
+            "strobe_alpha": 0.8,
+            "decay": 16.0,
+            "is_audio_silent": False,
+            "is_paused": False,
+        }
+        m_hit, black_hit = self.engine.generate_matrix(
+            0.016, (255, 0, 0), (255, 0, 0), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis_lit
+        )
+        self.assertFalse(black_hit)
+        self.assertGreater(len(self.engine.shockwaves), 0)
+
+        # While screen still has strobe glow (kick_intensity > 0.015), ripples continue even on micro-gap
+        vis_decay = dict(vis_lit, kick_intensity=0.25, strobe_alpha=0.25)
+        m_ripple, black_ripple = self.engine.generate_matrix(
+            0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={}, vis_state=vis_decay
+        )
+        self.assertFalse(black_ripple)
+        self.assertGreater(m_ripple.max(), 0)
+
+        # Once screen finishes decaying to pitch black (all intensities <= 0.015), keyboard clears all ripples immediately
+        vis_black = dict(vis_lit, kick_intensity=0.0, snare_intensity=0.0, strobe_alpha=0.0, burst_remaining=0)
+        m_off, black_off = self.engine.generate_matrix(
+            0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={}, vis_state=vis_black
+        )
+        self.assertTrue(black_off)
+        self.assertEqual(m_off.max(), 0)
+        self.assertEqual(len(self.engine.shockwaves), 0)
 
 
 class TestRazerManagerIntegration(unittest.TestCase):

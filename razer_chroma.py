@@ -186,6 +186,24 @@ class KeyboardMatrixEngine:
             self.matrix[:, :] = solid_rgb
             return self.matrix, False
 
+        # 1b. Immediate pitch-black lock: if everything else (screen & audio) is black, kill lingering ripples/glow
+        if vis_state is not None:
+            is_silent_or_paused = bool(vis_state.get("is_audio_silent") or vis_state.get("is_paused"))
+            screen_finished = bool(
+                max(col_left) == 0
+                and max(col_right) == 0
+                and vis_state.get("burst_remaining", 0) <= 0
+                and float(vis_state.get("kick_intensity", 0.0)) <= 0.015
+                and float(vis_state.get("snare_intensity", 0.0)) <= 0.015
+                and float(vis_state.get("strobe_alpha", 0.0)) <= 0.015
+            )
+            if is_silent_or_paused or screen_finished:
+                self.shockwaves.clear()
+                self.snare_intensity = 0.0
+                self.sparkles.clear()
+                self.matrix.fill(0)
+                return self.matrix, True
+
         now = time.time()
 
         # 2. Process beat events from audio_state
@@ -205,13 +223,15 @@ class KeyboardMatrixEngine:
                         min(255, int(base_k[2] * scale_k)),
                     )
                     if len(self.shockwaves) < 3:
+                        decay_val = float(vis_state.get("decay", 16.0)) if vis_state else 16.0
+                        sw_decay = max(5.5, decay_val * 0.48) if strobe_cut else 3.4
                         self.shockwaves.append({
                             "radius": 0.0,
                             "speed": 80.0 if strobe_cut else 56.0,
                             "max_radius": 24.0,
                             "color": k_col,
                             "intensity": 1.0,
-                            "decay": 6.8 if strobe_cut else 3.4,
+                            "decay": sw_decay,
                         })
 
             is_snare = audio_state.get("is_snare", False)

@@ -644,7 +644,7 @@ def _run_popout_worker():
                 f"HighFlux: {h_flux:.3f} / {h_th:.3f} | Snare CD: {brain.get('snare_cd_rem', 0):.2f}s\n"
                 f"Mid: {brain.get('curr_mid', 0):.3f} | MidFlux: {brain.get('mid_flux', 0):.3f} | BinFlux: {brain.get('bin_mel_flux', 0):.3f}\n"
                 f"MelFlux: {m_flux:.3f} / {snap['mel_thresh']:.3f} ({(m_flux/m_th):.2f}x) Surge:{brain.get('raw_surge', False)}\n"
-                f"Priority: {'DRUMS' if d_act else 'MELODIC FALLBACK'} (quiet {dq_sec:.1f}s / 1.35s)"
+                f"Priority: {'DRUMS' if d_act else 'MELODIC FALLBACK'} (quiet {dq_sec:.1f}s / {float(brain.get('drum_window_sec', 1.25)):.2f}s)"
             ))
 
             card_texts[3].config(text=(

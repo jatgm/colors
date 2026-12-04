@@ -791,18 +791,20 @@ class BeatDetector:
                     self._log_event(f"[DROP] explosive bass surge {curr_bass:.2f} > avg {avg_tot:.2f}")
 
         # 9b. Drum Priority & Melodic Instrument Fallback (colors3.0 only)
-        # Prioritize drums whenever kicks/808s/snares/drops are active; only when no drums are detected
-        # recently (>= 1.35s) fall back to mid+high note onsets (e.g. piano/guitar/synth intros).
+        # Prioritize drums whenever kicks/808s/snares/drops are active; fall back to mid+high melodic
+        # onsets only after >= 2.5 beats have elapsed without a drum hit (derived dynamically from song tempo).
         if is_kick_beat or is_snare_beat or is_drop:
             self.last_drum_time = now
 
         is_melodic_beat = False
         melodic_strength = 0.0
+        ref_beat_period = (60.0 / eff_bpm) if eff_bpm > 45.0 else beat_period
+        drum_window_sec = ref_beat_period * 2.5
         drums_active = (
             is_kick_beat
             or is_snare_beat
             or is_drop
-            or ((now - self.last_drum_time) < 1.35)
+            or ((now - self.last_drum_time) < drum_window_sec)
         )
         mel_thresh = 0.018
         if is_c3_active and not drums_active and len(self.melodic_flux_history) >= 4:
@@ -889,6 +891,7 @@ class BeatDetector:
             "is_attack_transient": bool(is_attack_transient),
             "drums_active": bool(drums_active),
             "drum_quiet_sec": float(min(99.9, drum_quiet_sec)),
+            "drum_window_sec": float(drum_window_sec),
             "kick_cd_rem": float(kick_cd_rem),
             "snare_cd_rem": float(snare_cd_rem),
             "drop_cd_rem": float(drop_cd_rem),

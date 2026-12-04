@@ -190,6 +190,40 @@ class TestKeyboardMatrixEngine(unittest.TestCase):
         self.assertFalse(is_blackout)
         self.assertTrue(np.all(matrix == (0, 255, 128)))
 
+    def test_engine3_top_row_matches_keyboard_uniformly(self):
+        """Verify Engine 3 Row 0 (Function keys) tracks active screen/dual color uniformly with rows 1..5 and receives shockwaves."""
+        vis_c3 = {"mode": "Album Cover Art", "engine": "colors3.0"}
+        sparse_audio = {
+            "is_kick": False,
+            "is_snare": False,
+            "is_hihat": False,
+            "spectrum_bars": [0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        }
+        # Low-brightness fade tail (<= 40) + strobe_cut=True should match cleanly with zero cyan/pink/white overrides
+        matrix_fade, is_black = self.engine.generate_matrix(
+            0.016, (25, 0, 0), (25, 0, 0), strobe_cut=True, audio_state=sparse_audio, vis_state=vis_c3
+        )
+        self.assertFalse(is_black)
+        self.assertTrue(np.all(matrix_fade[0] == (25, 0, 0)), f"Row 0 diverged during fade: {matrix_fade[0]}")
+
+        # Dual monitor split applies cleanly across Row 0 too
+        matrix_dual, _ = self.engine.generate_matrix(
+            0.016, (255, 0, 0), (0, 255, 0), strobe_cut=False, audio_state=sparse_audio, is_dual=True, vis_state=vis_c3
+        )
+        self.assertEqual(tuple(matrix_dual[0, 2]), (255, 0, 0))
+        self.assertEqual(tuple(matrix_dual[0, 18]), (0, 255, 0))
+
+        # Kick shockwave reaches Row 0 as radius expands across all 6 rows
+        eng_sw = KeyboardMatrixEngine()
+        eng_sw.generate_matrix(0.016, (200, 0, 0), (200, 0, 0), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis_c3)
+        reached_row0 = False
+        for _ in range(15):
+            m_sw, _ = eng_sw.generate_matrix(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={}, vis_state=vis_c3)
+            if m_sw[0, 8].max() > 0:
+                reached_row0 = True
+                break
+        self.assertTrue(reached_row0, "Expected radial kick shockwave to propagate cleanly into Row 0")
+
 
 class TestRazerManagerIntegration(unittest.TestCase):
     def setUp(self):

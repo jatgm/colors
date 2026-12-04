@@ -54,6 +54,37 @@ RAZER_MOUSE_PIDS = {
 }
 
 
+RAZER_MOUSE_1F_PIDS = {
+    0x0072,  # Mamba Elite
+    0x0083,  # Basilisk V2
+    0x0088,  # Basilisk V3
+    0x0091,  # Viper 8KHz
+    0x0096,  # Cobra
+    0x0099,  # Basilisk V3 Pro
+    0x00A3,  # Cobra Pro
+    0x00A5,  # Viper V2 Pro (Wired)
+    0x00A6,  # Viper V2 Pro (Wireless)
+    0x00B6,  # DeathAdder V3 Pro (Wired)
+    0x00B7,  # DeathAdder V3 Pro (Wireless)
+}
+
+RAZER_MOUSE_MATRIX_PIDS = {
+    0x0054,  # DeathAdder Elite
+    0x0064,  # Basilisk
+    0x0072,  # Mamba Elite
+    0x0078,  # Razer Viper (Wired) [1x1 custom matrix + 0x3F]
+    0x007A,  # Razer Viper Ultimate (Wired)
+    0x007B,  # Razer Viper Ultimate (Wireless)
+    0x0083,  # Basilisk V2
+    0x0084,  # DeathAdder V2
+    0x0085,  # DeathAdder V2 Pro (Wired)
+    0x0086,  # DeathAdder V2 Pro (Wireless)
+    0x0088,  # Basilisk V3
+    0x008A,  # Razer Viper Mini
+    0x0091,  # Razer Viper 8KHz
+}
+
+
 def _create_razer_report(command_class, command_id, data_size, arguments, txn=0x3F):
     """Generate 90-byte Razer control report with XOR checksum."""
     r = bytearray(90)
@@ -77,6 +108,8 @@ class RazerDevice:
         self.pid = pid
         self.handle = handle
         self.has_scroll_wheel = False
+        self.txn_id = 0x1F if pid in RAZER_MOUSE_1F_PIDS else 0x3F
+        self.supports_custom_frame = (pid in RAZER_MOUSE_MATRIX_PIDS)
         self.lock = threading.Lock()
 
         # Assign correct primary hardware LED ID based on Razer specification:
@@ -174,7 +207,7 @@ class KeyboardMatrixEngine:
                     if len(self.shockwaves) < 3:
                         self.shockwaves.append({
                             "radius": 0.0,
-                            "speed": 48.0,
+                            "speed": 80.0 if strobe_cut else 56.0,
                             "max_radius": 24.0,
                             "color": k_col,
                             "intensity": 1.0,
@@ -203,58 +236,61 @@ class KeyboardMatrixEngine:
                     c = random.randint(1, 20)
                     self.sparkles.append([r, c, (255, 255, 255), 0.06])
 
-        # 3. Base Monitor Matching (Rows 1..5)
+        # 3. Base Monitor Matching (All 6 Rows: 0..5 behave as one cohesive surface)
         self.matrix.fill(0)
         has_screen_color = (max(col_left) > 0 or max(col_right) > 0)
 
         if has_screen_color:
             if is_dual:
-                self.matrix[1:, :10] = col_left
-                self.matrix[1:, 12:] = col_right
+                self.matrix[:, :10] = col_left
+                self.matrix[:, 12:] = col_right
                 blend_c = [int((col_left[i] + col_right[i]) * 0.5) for i in range(3)]
-                self.matrix[1:, 10:12] = blend_c
+                self.matrix[:, 10:12] = blend_c
             else:
-                self.matrix[1:, :] = col_left
+                self.matrix[:, :] = col_left
 
-        # 4. Row 0: 22-Key Live Frequency Spectrum VU Meter
-        # In strobe mode, active during flash frames or continuous in smooth rave mode (strobe_cut=False)
+        # 4. Row 0: Subtle Spectrum VU modulation ONLY in non-3.0 smooth/rave modes (never override colors3.0 or strobe flashes)
+        vis_mode = vis_state.get("mode", "") if vis_state else ""
+        vis_engine = vis_state.get("engine", "") if vis_state else ""
+        is_c3 = (vis_engine == "colors3.0") or (vis_mode == "colors3.0")
         bars = audio_state.get("spectrum_bars", None) if audio_state else None
-        show_spectrum = (bars is not None and len(bars) > 0) and (not strobe_cut or has_screen_color)
+        show_spectrum = (not is_c3) and (not strobe_cut) and (bars is not None and len(bars) > 0)
         if show_spectrum:
             bands_22 = np.interp(np.linspace(0, len(bars) - 1, self.COLS), np.arange(len(bars)), bars)
             for c in range(self.COLS):
                 v = float(bands_22[c])
-                if v > 0.02:
-                    if c < 5:
-                        base_c = col_left if max(col_left) > 40 else (0, 240, 255)
-                    elif c < 12:
-                        base_c = col_right if max(col_right) > 40 else (255, 60, 200)
-                    else:
-                        base_c = (190, 240, 255)
-                    v_scale = min(1.0, v * 1.5)
+                v_scale = min(1.0, v * 1.5)
+                if has_screen_color:
+                    # Keep true screen/dual key color while modulating brightness with VU bar energy
+                    mod = 0.45 + 0.55 * v_scale
+                    self.matrix[0, c] = [
+                        min(255, int(self.matrix[0, c, 0] * mod)),
+                        min(255, int(self.matrix[0, c, 1] * mod)),
+                        min(255, int(self.matrix[0, c, 2] * mod)),
+                    ]
+                elif v > 0.02:
+                    base_c = col_right if (is_dual and c >= 12 and max(col_right) > 0) else (col_left if max(col_left) > 0 else (0, 240, 255))
                     self.matrix[0, c] = [
                         min(255, int(base_c[0] * v_scale)),
                         min(255, int(base_c[1] * v_scale)),
                         min(255, int(base_c[2] * v_scale)),
                     ]
-        elif has_screen_color:
-            self.matrix[0, :] = col_left
 
-        # 5. Radial Kick & 808 Shockwave Waves (Rows 1..5)
+        # 5. Radial Kick & 808 Shockwave Waves (All 6 Rows: 0..5)
         active_sw = []
         for sw in self.shockwaves:
             sw["radius"] += sw["speed"] * dt
             sw["intensity"] -= sw["decay"] * dt
             if sw["radius"] < sw["max_radius"] and sw["intensity"] > 0.0:
                 active_sw.append(sw)
-                diff = np.abs(self.D_radial[1:] - sw["radius"])
+                diff = np.abs(self.D_radial - sw["radius"])
                 mask = (diff < 2.4)
                 if np.any(mask):
                     crest_int = (1.0 - diff[mask] / 2.4) * sw["intensity"]
-                    cur = self.matrix[1:][mask].astype(np.float32)
+                    cur = self.matrix[mask].astype(np.float32)
                     for i in range(3):
                         cur[:, i] = np.clip(cur[:, i] + sw["color"][i] * crest_int, 0, 255)
-                    self.matrix[1:][mask] = cur.astype(np.uint8)
+                    self.matrix[mask] = cur.astype(np.uint8)
 
                 # Epicenter spacebar white-hot detonation flare (blinding white core)
                 if sw["radius"] < 3.5:
@@ -265,13 +301,13 @@ class KeyboardMatrixEngine:
                     self.matrix[5, 6:11] = sp_slice.astype(np.uint8)
 
                 # Trailing afterglow
-                trail_mask = (self.D_radial[1:] < sw["radius"]) & (~mask)
+                trail_mask = (self.D_radial < sw["radius"]) & (~mask)
                 if np.any(trail_mask):
-                    trail_int = (self.D_radial[1:][trail_mask] / max(1.0, sw["radius"])) * sw["intensity"] * 0.35
-                    cur = self.matrix[1:][trail_mask].astype(np.float32)
+                    trail_int = (self.D_radial[trail_mask] / max(1.0, sw["radius"])) * sw["intensity"] * 0.35
+                    cur = self.matrix[trail_mask].astype(np.float32)
                     for i in range(3):
                         cur[:, i] = np.clip(cur[:, i] + sw["color"][i] * trail_int, 0, 255)
-                    self.matrix[1:][trail_mask] = cur.astype(np.uint8)
+                    self.matrix[trail_mask] = cur.astype(np.uint8)
         self.shockwaves = active_sw
 
         # 808 Sub-bass bottom row accent
@@ -768,15 +804,12 @@ class RazerChromaManager:
             self._kbd_reset_epoch += 1
         if not self.hid:
             return
-        # 1. Device Modes:
-        # Keyboard Normal Mode (0x00, 0x00): Ensures physical volume wheel and media keys (Play/Pause/Skip)
-        # function as native Windows system volume & media keys instead of raw driver events
+        # Switch all mice & keyboards to Normal Mode (0x00, 0x00) for clean hardware LED & media control
         rep_kbd_mode = _create_razer_report(0x00, 0x04, 0x02, [0x00, 0x00], txn=0x3F)
         buf_kbd_mode = bytearray(91); buf_kbd_mode[1:] = rep_kbd_mode
         cbuf_kbd_mode = (ctypes.c_char * 91).from_buffer(buf_kbd_mode)
 
-        # Mouse Driver Mode (0x03, 0x00) with txn 0xFF: Enables direct host RGB control on Razer Viper
-        rep_mouse_mode = _create_razer_report(0x00, 0x04, 0x02, [0x03, 0x00], txn=0xFF)
+        rep_mouse_mode = _create_razer_report(0x00, 0x04, 0x02, [0x00, 0x00], txn=0xFF)
         buf_mouse_mode = bytearray(91); buf_mouse_mode[1:] = rep_mouse_mode
         cbuf_mouse_mode = (ctypes.c_char * 91).from_buffer(buf_mouse_mode)
 
@@ -786,40 +819,15 @@ class RazerChromaManager:
         buf_kbd_bright = bytearray(91); buf_kbd_bright[1:] = rep_kbd_bright
         cbuf_kbd_bright = (ctypes.c_char * 91).from_buffer(buf_kbd_bright)
 
-        # Mouse logo brightness (0x0F, 0x04, 0x03) with txn 0x3F (LOGO_LED = 0x04)
-        rep_mouse_bright_ram = _create_razer_report(0x0F, 0x04, 0x03, [0x00, 0x04, 0xFF], txn=0x3F)
-        buf_mouse_bright_ram = bytearray(91); buf_mouse_bright_ram[1:] = rep_mouse_bright_ram
-        cbuf_mouse_bright_ram = (ctypes.c_char * 91).from_buffer(buf_mouse_bright_ram)
-
-        rep_mouse_bright_flash = _create_razer_report(0x0F, 0x04, 0x03, [0x01, 0x04, 0xFF], txn=0x3F)
-        buf_mouse_bright_flash = bytearray(91); buf_mouse_bright_flash[1:] = rep_mouse_bright_flash
-        cbuf_mouse_bright_flash = (ctypes.c_char * 91).from_buffer(buf_mouse_bright_flash)
-
-        # Mouse scroll wheel brightness (0x0F, 0x04, 0x03) with txn 0x3F (SCROLL_WHEEL_LED = 0x01)
-        rep_sw_bright = _create_razer_report(0x0F, 0x04, 0x03, [0x00, 0x01, 0xFF], txn=0x3F)
-        buf_sw_bright = bytearray(91); buf_sw_bright[1:] = rep_sw_bright
-        cbuf_sw_bright = (ctypes.c_char * 91).from_buffer(buf_sw_bright)
-
-        # Legacy and standard brightness fallbacks
+        # Legacy brightness fallback
         rep_leg_bright = _create_razer_report(0x03, 0x03, 0x03, [0x00, 0x00, 0xFF], txn=0x3F)
         buf_leg_bright = bytearray(91); buf_leg_bright[1:] = rep_leg_bright
         cbuf_leg_bright = (ctypes.c_char * 91).from_buffer(buf_leg_bright)
 
-        # 3. Initial Hardware Blackout:
-        # Keyboard uses true EFFECT_NONE (0x0F, 0x02, 0x06) with NO_SAVE
+        # 3. Initial Keyboard Blackout: true EFFECT_NONE (0x0F, 0x02, 0x06) with NO_SAVE
         rep_black_kbd = _create_razer_report(0x0F, 0x02, 0x06, [0x00, 0x05, 0x00, 0x00, 0x00, 0x00], txn=0x1F)
         buf_black_kbd = bytearray(91); buf_black_kbd[1:] = rep_black_kbd
         cbuf_black_kbd = (ctypes.c_char * 91).from_buffer(buf_black_kbd)
-
-        # Mouse uses STATIC (0,0,0) with NOSTORE (0x00) on LOGO_LED (0x04).
-        # We deliberately avoid EFFECT_NONE on mice to prevent firmware from reverting to default factory rainbow/breathing.
-        rep_mouse_static_black = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x04, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
-        buf_mouse_static_black = bytearray(91); buf_mouse_static_black[1:] = rep_mouse_static_black
-        cbuf_mouse_static_black = (ctypes.c_char * 91).from_buffer(buf_mouse_static_black)
-
-        rep_sw_static_black = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
-        buf_sw_static_black = bytearray(91); buf_sw_static_black[1:] = rep_sw_static_black
-        cbuf_sw_static_black = (ctypes.c_char * 91).from_buffer(buf_sw_static_black)
 
         with self.lock:
             devs = list(self.devices)
@@ -833,30 +841,43 @@ class RazerChromaManager:
                         self.hid.HidD_SetFeature(dev.handle, cbuf_kbd_bright, 91)
                         self.hid.HidD_SetFeature(dev.handle, cbuf_black_kbd, 91)
                 elif dev.device_type == "mouse":
+                    m_txn = getattr(dev, "txn_id", 0x3F)
+                    led_id = getattr(dev, "led_id", 0x04)
+                    buf_m = bytearray(91)
+                    cbuf_m = (ctypes.c_char * 91).from_buffer(buf_m)
                     with d_lock:
                         self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_mode, 91)
-                        time.sleep(0.004)
-                        self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_bright_ram, 91)
-                        time.sleep(0.004)
-                        self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_bright_flash, 91)
-                        time.sleep(0.004)
-                        self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_static_black, 91)
+                        time.sleep(0.002)
+                        for var_s in (0x00, 0x01):
+                            buf_m[1:] = _create_razer_report(0x0F, 0x04, 0x03, [var_s, led_id, 0xFF], txn=m_txn)
+                            self.hid.HidD_SetFeature(dev.handle, cbuf_m, 91)
+                            time.sleep(0.002)
+                        # Clear custom matrix framebuffer & cut LED via EFFECT_NONE (VARSTORE=0x01)
+                        buf_m[1:] = _create_razer_report(0x0F, 0x03, 0x47, [0x00, 0x00, 0x00, 0x00, 0x00, 0, 0, 0], txn=m_txn)
+                        self.hid.HidD_SetFeature(dev.handle, cbuf_m, 91)
+                        time.sleep(0.002)
+                        buf_m[1:] = _create_razer_report(0x0F, 0x02, 0x06, [0x01, led_id, 0x00, 0x00, 0x00, 0x00], txn=m_txn)
+                        self.hid.HidD_SetFeature(dev.handle, cbuf_m, 91)
+
                     if dev.pid == 0x0078:
                         dev.has_scroll_wheel = False
+                        dev.supports_custom_frame = True
                     elif getattr(dev, "has_scroll_wheel", False):
                         with d_lock:
-                            time.sleep(0.004)
-                            self.hid.HidD_SetFeature(dev.handle, cbuf_sw_bright, 91)
-                            time.sleep(0.004)
-                            self.hid.HidD_SetFeature(dev.handle, cbuf_sw_static_black, 91)
+                            time.sleep(0.002)
+                            buf_m[1:] = _create_razer_report(0x0F, 0x04, 0x03, [0x01, 0x01, 0xFF], txn=m_txn)
+                            self.hid.HidD_SetFeature(dev.handle, cbuf_m, 91)
+                            time.sleep(0.002)
+                            buf_m[1:] = _create_razer_report(0x0F, 0x02, 0x06, [0x01, 0x01, 0x00, 0x00, 0x00, 0x00], txn=m_txn)
+                            self.hid.HidD_SetFeature(dev.handle, cbuf_m, 91)
                     else:
                         # Probe if mouse supports scroll wheel LED
-                        rep_sw = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
-                        buf_sw = bytearray(91); buf_sw[1:] = rep_sw
+                        buf_sw = bytearray(91)
+                        buf_sw[1:] = _create_razer_report(0x0F, 0x02, 0x06, [0x01, 0x01, 0x00, 0x00, 0x00, 0x00], txn=m_txn)
                         with d_lock:
-                            time.sleep(0.004)
+                            time.sleep(0.002)
                             if self.hid.HidD_SetFeature(dev.handle, (ctypes.c_char * 91).from_buffer(buf_sw), 91):
-                                time.sleep(0.004)
+                                time.sleep(0.003)
                                 rbuf = bytearray(91)
                                 if self.hid.HidD_GetFeature(dev.handle, (ctypes.c_char * 91).from_buffer(rbuf), 91):
                                     dev.has_scroll_wheel = (rbuf[1] == 0x02)
@@ -903,6 +924,7 @@ class RazerChromaManager:
                 "overdrive_mode": getattr(visualizer, "overdrive_mode", False),
                 "safe_mode": getattr(visualizer, "safe_mode", False),
                 "mode": getattr(visualizer, "mode", ""),
+                "engine": visualizer.get_active_engine_name() if hasattr(visualizer, "get_active_engine_name") else getattr(visualizer, "engine_name", ""),
                 "flash_id": getattr(visualizer, "peripheral_flash_id", None),
                 "burst_remaining": getattr(visualizer, "burst_remaining", 0),
                 "burst_is_on": getattr(visualizer, "burst_is_on", True),
@@ -1043,11 +1065,26 @@ class RazerChromaManager:
                     for dev in mouse_devs:
                         try:
                             led_id = getattr(dev, "led_id", 0x04)
-                            rep_mblack = _create_razer_report(0x0F, 0x02, 0x09, [0x00, led_id, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
-                            buf_mouse_static_black[1:] = rep_mblack
+                            m_txn = getattr(dev, "txn_id", 0x3F)
+                            use_custom = getattr(dev, "supports_custom_frame", False)
                             with getattr(dev, "lock", self._hid_lock):
                                 if not self.running or not self.enabled:
                                     break
+                                if use_custom:
+                                    buf_mouse_logo[1:] = _create_razer_report(0x0F, 0x03, 0x47, [0x00, 0x00, 0x00, 0x00, 0x00, 0, 0, 0], txn=m_txn)
+                                    if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91):
+                                        self.mouse_packet_count += 1
+                                        sent_any = True
+                                    time.sleep(0.0012)
+                                    if not self.running or not self.enabled:
+                                        break
+                                    buf_sw[1:] = _create_razer_report(0x0F, 0x02, 0x0C, [0x00, 0x00, 0x08], txn=m_txn)
+                                    self.hid.HidD_SetFeature(dev.handle, cbuf_sw, 91)
+                                    time.sleep(0.0012)
+                                    if not self.running or not self.enabled:
+                                        break
+                                # Also send true hardware EFFECT_NONE (0x00) with VARSTORE (0x01) so logo cuts physically black
+                                buf_mouse_static_black[1:] = _create_razer_report(0x0F, 0x02, 0x06, [0x01, led_id, 0x00, 0x00, 0x00, 0x00], txn=m_txn)
                                 if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_static_black, 91):
                                     self.mouse_packet_count += 1
                                     sent_any = True
@@ -1056,8 +1093,7 @@ class RazerChromaManager:
                                     time.sleep(0.0012)
                                     if not self.running or not self.enabled:
                                         break
-                                    rep_sw_b = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
-                                    buf_sw_static_black[1:] = rep_sw_b
+                                    buf_sw_static_black[1:] = _create_razer_report(0x0F, 0x02, 0x06, [0x01, 0x01, 0x00, 0x00, 0x00, 0x00], txn=m_txn)
                                     if self.hid.HidD_SetFeature(dev.handle, cbuf_sw_static_black, 91):
                                         self.mouse_packet_count += 1
                                         sent_any = True
@@ -1078,21 +1114,35 @@ class RazerChromaManager:
                     for dev in mouse_devs:
                         try:
                             led_id = getattr(dev, "led_id", 0x04)
-                            rep_ml = _create_razer_report(0x0F, 0x02, 0x09, [0x00, led_id, 0x01, 0x00, 0x00, 0x01, m_col[0], m_col[1], m_col[2]], txn=0x3F)
-                            buf_mouse_logo[1:] = rep_ml
+                            m_txn = getattr(dev, "txn_id", 0x3F)
+                            use_custom = getattr(dev, "supports_custom_frame", False)
                             with getattr(dev, "lock", self._hid_lock):
                                 if not self.running or not self.enabled:
                                     break
-                                if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91):
-                                    self.mouse_packet_count += 1
-                                    sent_any = True
+                                if use_custom:
+                                    # Zero-fade Chroma Custom Matrix Frame (same architecture as keyboard) + Draw Frame
+                                    buf_mouse_logo[1:] = _create_razer_report(0x0F, 0x03, 0x47, [0x00, 0x00, 0x00, 0x00, 0x00, m_col[0], m_col[1], m_col[2]], txn=m_txn)
+                                    if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91):
+                                        self.mouse_packet_count += 1
+                                        sent_any = True
+                                    time.sleep(0.0012)
+                                    if not self.running or not self.enabled:
+                                        break
+                                    buf_sw[1:] = _create_razer_report(0x0F, 0x02, 0x0C, [0x00, 0x00, 0x08], txn=m_txn)
+                                    if self.hid.HidD_SetFeature(dev.handle, cbuf_sw, 91):
+                                        self.mouse_packet_count += 1
+                                        sent_any = True
+                                else:
+                                    buf_mouse_logo[1:] = _create_razer_report(0x0F, 0x02, 0x09, [0x01, led_id, 0x01, 0x00, 0x00, 0x01, m_col[0], m_col[1], m_col[2]], txn=m_txn)
+                                    if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91):
+                                        self.mouse_packet_count += 1
+                                        sent_any = True
                                 last_hid_write_time = time.perf_counter()
                                 if getattr(dev, "has_scroll_wheel", False):
                                     time.sleep(0.0012)
                                     if not self.running or not self.enabled:
                                         break
-                                    rep_sw = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, m_col[0], m_col[1], m_col[2]], txn=0x3F)
-                                    buf_sw[1:] = rep_sw
+                                    buf_sw[1:] = _create_razer_report(0x0F, 0x02, 0x09, [0x01, 0x01, 0x01, 0x00, 0x00, 0x01, m_col[0], m_col[1], m_col[2]], txn=m_txn)
                                     if self.hid.HidD_SetFeature(dev.handle, cbuf_sw, 91):
                                         self.mouse_packet_count += 1
                                         sent_any = True
@@ -1285,22 +1335,19 @@ class RazerChromaManager:
             if self.hid:
                 for d in devs:
                     try:
-                        txn_off = 0x1F if d.device_type == "keyboard" else 0x3F
-                        rep_sblack = _create_razer_report(0x0F, 0x02, 0x09, [0x00, getattr(d, 'led_id', 0x04), 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=txn_off)
+                        m_txn = getattr(d, "txn_id", 0x1F if d.device_type == "keyboard" else 0x3F)
+                        txn_off = 0x1F if d.device_type == "keyboard" else m_txn
+                        rep_sblack = _create_razer_report(0x0F, 0x02, 0x06, [0x01 if d.device_type == "mouse" else 0x00, getattr(d, 'led_id', 0x04), 0x00, 0x00, 0x00, 0x00], txn=txn_off)
                         buf_sblack = bytearray(91); buf_sblack[1:] = rep_sblack
                         with getattr(d, "lock", self._hid_lock):
                             if d.device_type == "mouse":
-                                time.sleep(0.004)
+                                time.sleep(0.002)
                             self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_sblack), 91)
                             if d.device_type == "mouse" and getattr(d, "has_scroll_wheel", False):
-                                time.sleep(0.004)
-                                rep_sw_off = _create_razer_report(0x0F, 0x02, 0x09, [0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=0x3F)
+                                time.sleep(0.002)
+                                rep_sw_off = _create_razer_report(0x0F, 0x02, 0x06, [0x01, 0x01, 0x00, 0x00, 0x00, 0x00], txn=txn_off)
                                 buf_sw_off = bytearray(91); buf_sw_off[1:] = rep_sw_off
                                 self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_sw_off), 91)
-                            if d.device_type == "keyboard":
-                                rep_off = _create_razer_report(0x0F, 0x02, 0x06, [0x00, getattr(d, 'led_id', 0x05), 0x00, 0x00, 0x00, 0x00], txn=txn_off)
-                                buf_off = bytearray(91); buf_off[1:] = rep_off
-                                self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_off), 91)
                     except Exception:
                         pass
         return self.enabled
@@ -1344,21 +1391,24 @@ class RazerChromaManager:
                 try:
                     with getattr(d, "lock", self._hid_lock):
                         if self.hid:
-                            # Turn off LEDs cleanly with STATIC BLACK and restore Normal Mode
-                            txn_off = 0x1F if d.device_type == "keyboard" else 0x3F
-                            rep_sblack = _create_razer_report(0x0F, 0x02, 0x09, [0x00, getattr(d, 'led_id', 0x04), 0x01, 0x00, 0x00, 0x01, 0, 0, 0], txn=txn_off)
-                            buf_sblack = bytearray(91); buf_sblack[1:] = rep_sblack
+                            # Turn off LEDs cleanly with EFFECT_NONE and restore Normal Mode
+                            m_txn = getattr(d, "txn_id", 0x1F if d.device_type == "keyboard" else 0x3F)
+                            txn_off = 0x1F if d.device_type == "keyboard" else m_txn
+                            var_off = 0x01 if d.device_type == "mouse" else 0x00
+                            rep_off = _create_razer_report(0x0F, 0x02, 0x06, [var_off, getattr(d, 'led_id', 0x04), 0x00, 0x00, 0x00, 0x00], txn=txn_off)
+                            buf_off = bytearray(91); buf_off[1:] = rep_off
                             if d.device_type == "mouse":
                                 time.sleep(0.004)
-                            self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_sblack), 91)
+                            self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_off), 91)
 
-                            if d.device_type == "keyboard":
-                                rep_off = _create_razer_report(0x0F, 0x02, 0x06, [0x00, getattr(d, 'led_id', 0x05), 0x00, 0x00, 0x00, 0x00], txn=txn_off)
-                                buf_off = bytearray(91); buf_off[1:] = rep_off
-                                self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_off), 91)
+                            if d.device_type == "mouse" and getattr(d, "has_scroll_wheel", False):
+                                time.sleep(0.002)
+                                rep_sw_off = _create_razer_report(0x0F, 0x02, 0x06, [0x01, 0x01, 0x00, 0x00, 0x00, 0x00], txn=txn_off)
+                                buf_sw_off = bytearray(91); buf_sw_off[1:] = rep_sw_off
+                                self.hid.HidD_SetFeature(d.handle, (ctypes.c_char * 91).from_buffer(buf_sw_off), 91)
 
                             # Restore hardware Normal Mode (0x00) for media keys / onboard state
-                            txn_mode = 0x3F if d.device_type == "keyboard" else 0xFF
+                            txn_mode = 0x3F if d.device_type == "keyboard" else m_txn
                             rep_mode = _create_razer_report(0x00, 0x04, 0x02, [0x00, 0x00], txn=txn_mode)
                             buf_mode = bytearray(91); buf_mode[1:] = rep_mode
                             if d.device_type == "mouse":

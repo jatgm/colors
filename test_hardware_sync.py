@@ -1405,6 +1405,68 @@ class TestHardwareSyncWithAlbumArt(unittest.TestCase):
         self.assertFalse(hasattr(hud, "_render_warning_dialog"))
         self.assertFalse(hasattr(hud, "_get_warning_dialog_layout"))
 
+    def test_razer_viper_custom_frame_and_effect_none_blackout(self):
+        """Verify Razer Viper (PID 0x0078) streams 1x1 CUSTOM_FRAME on color and EFFECT_NONE (VARSTORE=1) on blackout/stop."""
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from razer_chroma import RazerChromaManager, RazerDevice
+
+        with patch.object(RazerChromaManager, "refresh_devices", return_value=None):
+            mgr = RazerChromaManager()
+
+        packets = []
+
+        class MockHid:
+            def HidD_SetFeature(self, handle, cbuf, length):
+                if handle == 0xBEEF:
+                    packets.append(bytes(cbuf))
+                return 1
+
+        try:
+            mgr.hid = MockHid()
+            mgr.kernel32 = None
+            dev = RazerDevice("Razer Viper", "mouse", "mock://viper", 0x0078, 0xBEEF)
+            dev.led_id = 0x04
+            dev.has_scroll_wheel = False
+            mgr.devices = [dev]
+            mgr.device_count = 1
+            self.assertTrue(dev.supports_custom_frame)
+            self.assertEqual(dev.txn_id, 0x3F)
+
+            mgr._configure_devices()
+            # Flash solid crimson
+            vis = SimpleNamespace(solid_color_active=True, solid_color=(220, 20, 40), mode="colors3.0")
+            mgr.set_colors((220, 20, 40), (220, 20, 40), strobe_cut=False, visualizer=vis)
+            time.sleep(0.03)
+
+            custom_frames = [p for p in packets if p[7] == 0x0F and p[8] == 0x03 and p[6] == 0x47]
+            draw_cmds = [p for p in packets if p[7] == 0x0F and p[8] == 0x02 and p[6] == 0x0C and p[11] == 0x08]
+            self.assertTrue(
+                any((p[14], p[15], p[16]) == (220, 20, 40) for p in custom_frames),
+                f"Expected 1x1 CUSTOM_FRAME RGB (220,20,40), got {[(p[14], p[15], p[16]) for p in custom_frames]}",
+            )
+            self.assertTrue(len(draw_cmds) >= 1, "Expected CUSTOM_EFFECT_DRAW (0x08) after CUSTOM_FRAME")
+
+            # Cut to physical blackout (strobe off)
+            packets.clear()
+            vis_off = SimpleNamespace(solid_color_active=False, mode="colors3.0", kick_intensity=0.0, snare_intensity=0.0, last_eff_intensity_0=0.0)
+            mgr.set_colors((0, 0, 0), (0, 0, 0), strobe_cut=True, visualizer=vis_off)
+            time.sleep(0.03)
+            effect_none_pkts = [p for p in packets if p[7] == 0x0F and p[8] == 0x02 and p[6] == 0x06 and p[9] == 0x01 and p[10] == 0x04 and p[11] == 0x00]
+            self.assertTrue(len(effect_none_pkts) >= 1, "Expected VARSTORE=1 EFFECT_NONE (0x0F,0x02,0x06) on blackout")
+
+            # Shutdown via stop() also sends EFFECT_NONE + Normal Mode (0x00, 0x00)
+            packets.clear()
+            mgr.stop()
+            stop_none = [p for p in packets if p[7] == 0x0F and p[8] == 0x02 and p[6] == 0x06 and p[9] == 0x01 and p[10] == 0x04 and p[11] == 0x00]
+            stop_mode = [p for p in packets if p[7] == 0x00 and p[8] == 0x04 and p[6] == 0x02 and p[9] == 0x00 and p[10] == 0x00]
+            self.assertTrue(len(stop_none) >= 1, "Expected EFFECT_NONE on stop()")
+            self.assertTrue(len(stop_mode) >= 1, "Expected Normal Mode restore on stop()")
+        finally:
+            mgr.devices = []
+            mgr.running = False
+
 
 if __name__ == "__main__":
     unittest.main()

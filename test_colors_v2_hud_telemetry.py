@@ -651,8 +651,13 @@ class TestHardwareSynchronization(unittest.TestCase):
                 def HidD_SetFeature(self, handle, cbuf, length):
                     raw = bytes(cbuf)
                     if handle == 101:
-                        # Record RGB bytes from 0x0F, 0x02, 0x09 report (offset 15..17 in 91-byte buffer)
-                        mouse_writes.append((time.perf_counter(), raw[7], raw[8], (raw[15], raw[16], raw[17])))
+                        # Decode 0x0F,0x03 CUSTOM_FRAME (raw[14..16]), 0x0F,0x02 EFFECT_NONE (0,0,0), or 0x0F,0x02 STATIC (raw[15..17])
+                        if raw[7] == 0x0F and raw[8] == 0x03:
+                            mouse_writes.append((time.perf_counter(), raw[7], raw[8], (raw[14], raw[15], raw[16])))
+                        elif raw[7] == 0x0F and raw[8] == 0x02 and raw[11] == 0x00:
+                            mouse_writes.append((time.perf_counter(), raw[7], raw[8], (0, 0, 0)))
+                        elif raw[7] == 0x0F and raw[8] == 0x02 and raw[11] == 0x01:
+                            mouse_writes.append((time.perf_counter(), raw[7], raw[8], (raw[15], raw[16], raw[17])))
                     elif handle == 202:
                         time.sleep(0.035)  # Simulate slow 35ms keyboard matrix HID transfer
                         kbd_writes.append(time.perf_counter())
@@ -715,8 +720,13 @@ class TestHardwareSynchronization(unittest.TestCase):
             class DummyHid:
                 def HidD_SetFeature(self, handle, cbuf, length):
                     raw = bytes(cbuf)
-                    if handle == 101 and raw[7] == 0x0F and raw[8] == 0x02:
-                        writes.append((raw[15], raw[16], raw[17]))
+                    if handle == 101 and raw[7] == 0x0F:
+                        if raw[8] == 0x03:
+                            writes.append((raw[14], raw[15], raw[16]))
+                        elif raw[8] == 0x02 and raw[11] == 0x00:
+                            writes.append((0, 0, 0))
+                        elif raw[8] == 0x02 and raw[11] == 0x01:
+                            writes.append((raw[15], raw[16], raw[17]))
                     return 1
 
             mgr.hid = DummyHid()

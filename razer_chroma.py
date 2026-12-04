@@ -447,7 +447,10 @@ class MouseLightingEngine:
         is_snare = bool(audio_state and audio_state.get("is_snare", False))
         snare_int = float(vis_state.get("snare_intensity", 0.0) if vis_state else 0.0)
         is_808 = bool(audio_state and audio_state.get("is_808", False))
+        is_melodic = bool(audio_state and audio_state.get("is_melodic", False))
         is_hihat = bool(audio_state and audio_state.get("is_hihat", False))
+        vis_engine = str(vis_state.get("engine", "") if vis_state else "")
+        is_c3_engine = (vis_engine == "colors3.0" or m_mode == "colors3.0")
 
         flash_id = vis_state.get("flash_id") if vis_state else None
         is_new_flash_id = (flash_id is not None and flash_id != self._last_flash_id)
@@ -459,7 +462,7 @@ class MouseLightingEngine:
         is_snare_attack = bool(snare_int > 0.65 and snare_int > self.prev_snare_int + 0.15)
         is_chopped_off = (max(col_left) == 0 and max(col_right) == 0 and strobe_cut)
         is_burst_pulse = bool(is_new_flash_id and not is_chopped_off and (max(col_left) > 30 or max(col_right) > 30))
-        kick_hit = is_kick or is_808 or is_kick_attack or (is_burst_pulse and not is_snare and not is_hihat)
+        kick_hit = is_kick or is_808 or (is_melodic and is_c3_engine) or is_kick_attack or (is_burst_pulse and not is_snare and not is_hihat)
         snare_hit = is_snare or is_snare_attack
         self.prev_kick_int = kick_int
         self.prev_snare_int = snare_int
@@ -495,8 +498,8 @@ class MouseLightingEngine:
 
         new_flash = False
 
-        # Kick / 808 / Drop / Burst impact detonation: explosive full-blast flash
-        if kick_hit and (is_burst_pulse or (now - self.last_kick_time >= 0.060)):
+        # Kick / 808 / Drop / Melodic / Burst impact detonation: match visualizer beats with zero skipped hits
+        if kick_hit:
             self.last_kick_time = now
             base_c = _pick_beat_color(prefer_left=False, fallback=(0, 240, 255))
 
@@ -513,8 +516,8 @@ class MouseLightingEngine:
             self.last_color = self.flash_color
             new_flash = True
 
-        # Snare / Clap accent: high-contrast secondary flash
-        elif snare_hit and (now - self.last_snare_time >= 0.070):
+        # Snare / Clap accent: high-contrast secondary flash (never skipped on back-to-back transients)
+        elif snare_hit:
             self.last_snare_time = now
             sec_c = _pick_beat_color(prefer_left=True, fallback=(255, 80, 220))
 
@@ -578,6 +581,15 @@ class MouseLightingEngine:
                 self.last_color = (0, 0, 0)
                 return (0, 0, 0)
 
+            # In colors3.0, follow live visualizer screen RGB directly so mouse hold & fade stay 1:1 with screen & keyboard
+            if is_c3_engine and (max(col_left) > 12 or max(col_right) > 12):
+                active_col = col_right if max(col_right) > max(col_left) else col_left
+                self.last_state = "KICK IMPACT" if self.flash_timer > 0.0 else "SCREEN SYNC"
+                self.last_color = active_col
+                if self.flash_timer > 0.0:
+                    self.flash_timer = max(0.0, self.flash_timer - dt)
+                return active_col
+
             if self.flash_timer > 0.0:
                 self.flash_timer -= dt
                 if self.flash_timer > 0.0:
@@ -640,6 +652,7 @@ class RazerChromaManager:
             "is_snare": False,
             "is_hihat": False,
             "is_drop": False,
+            "is_melodic": False,
         }
         self._pending_mouse_beat_colors = None
 
@@ -991,6 +1004,9 @@ class RazerChromaManager:
                 if audio_state.get("is_drop", False):
                     self._pending_mouse_beats["is_drop"] = True
                     has_beat_flag = True
+                if audio_state.get("is_melodic", False):
+                    self._pending_mouse_beats["is_melodic"] = True
+                    has_beat_flag = True
             if has_beat_flag and (max(c_left) > 30 or max(c_right) > 30):
                 self._pending_mouse_beat_colors = (c_left, c_right)
             self._mouse_target = (c_left, c_right, strobe_cut, is_dual, vis_state)
@@ -1035,16 +1051,16 @@ class RazerChromaManager:
 
         def _pace_mouse_hid():
             elapsed_hid = time.perf_counter() - last_hid_write_time
-            if elapsed_hid < 0.0012:
-                time.sleep(0.0012 - elapsed_hid)
+            if elapsed_hid < 0.00055:
+                _spin_wait(0.00055 - elapsed_hid)
 
         while self.running:
             # Wait for next frame or until active flash timer expires so blackout cuts are deterministic
             flash_rem = getattr(self.mouse_engine, "flash_timer", 0.0)
             if flash_rem > 0.0:
-                wait_timeout = max(0.001, min(0.008, flash_rem))
+                wait_timeout = max(0.001, min(0.006, flash_rem))
             else:
-                wait_timeout = 0.025
+                wait_timeout = 0.012
 
             woke = self._mouse_event.wait(timeout=wait_timeout)
 
@@ -1114,12 +1130,12 @@ class RazerChromaManager:
                                     if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91):
                                         self.mouse_packet_count += 1
                                         sent_any = True
-                                    _spin_wait(0.0008)
+                                    _spin_wait(0.00055)
                                     if not self.running or not self.enabled:
                                         break
                                     buf_sw[1:] = _create_razer_report(0x0F, 0x02, 0x0C, [0x00, 0x00, 0x08], txn=m_txn)
                                     self.hid.HidD_SetFeature(dev.handle, cbuf_sw, 91)
-                                    _spin_wait(0.0008)
+                                    _spin_wait(0.00055)
                                     if not self.running or not self.enabled:
                                         break
                                 # Also send true hardware EFFECT_NONE (0x00) with VARSTORE (0x01) so logo cuts physically black
@@ -1164,7 +1180,7 @@ class RazerChromaManager:
                                     if self.hid.HidD_SetFeature(dev.handle, cbuf_mouse_logo, 91):
                                         self.mouse_packet_count += 1
                                         sent_any = True
-                                    _spin_wait(0.0008)
+                                    _spin_wait(0.00055)
                                     if not self.running or not self.enabled:
                                         break
                                     buf_sw[1:] = _create_razer_report(0x0F, 0x02, 0x0C, [0x00, 0x00, 0x08], txn=m_txn)

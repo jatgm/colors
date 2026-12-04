@@ -1467,6 +1467,66 @@ class TestHardwareSyncWithAlbumArt(unittest.TestCase):
             mgr.devices = []
             mgr.running = False
 
+    def test_mouse_beats_match_1_to_1_without_cooldown_skip_or_early_cutoff(self):
+        """Verify MouseLightingEngine never skips <60ms beats, catches melodic hits in colors3.0, and holds with screen."""
+        from types import SimpleNamespace
+        from razer_chroma import MouseLightingEngine, RazerChromaManager
+
+        m_eng = MouseLightingEngine()
+        vis_c3 = {
+            "mode": MODE_ALBUM_ART,
+            "engine": "colors3.0",
+            "kick_intensity": 0.9,
+            "snare_intensity": 0.0,
+            "decay": 28.0,
+            "flash_id": 1,
+        }
+        # Beat 1 kick -> full flash
+        c1 = m_eng.generate_color(0.016, (255, 0, 128), (255, 0, 128), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis_c3)
+        self.assertEqual(c1, (255, 0, 128))
+        # Advance 96ms while screen in colors3.0 is still lit -> mouse must stay synced with screen
+        for _ in range(6):
+            c_hold = m_eng.generate_color(0.016, (200, 0, 100), (200, 0, 100), strobe_cut=True, audio_state={}, vis_state=vis_c3)
+            self.assertEqual(c_hold, (200, 0, 100))
+        # Screen cuts black -> instant blackout
+        c_blk = m_eng.generate_color(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={}, vis_state=vis_c3)
+        self.assertEqual(c_blk, (0, 0, 0))
+
+        # Back-to-back <60ms hits must never skip
+        c_k2 = m_eng.generate_color(0.016, (0, 240, 255), (0, 240, 255), strobe_cut=True, audio_state={"is_kick": True}, vis_state=vis_c3)
+        self.assertEqual(c_k2, (0, 240, 255))
+        c_blk2 = m_eng.generate_color(0.016, (0, 0, 0), (0, 0, 0), strobe_cut=True, audio_state={}, vis_state=vis_c3)
+        self.assertEqual(c_blk2, (0, 0, 0))
+        c_mel = m_eng.generate_color(0.016, (255, 220, 0), (255, 220, 0), strobe_cut=True, audio_state={"is_melodic": True}, vis_state=vis_c3)
+        self.assertEqual(c_mel, (255, 220, 0))
+
+        # Verify RazerChromaManager latches is_melodic and dispatches USB HID frame to mouse
+        from unittest.mock import patch
+        from razer_chroma import RazerDevice
+        with patch.object(RazerChromaManager, "refresh_devices", return_value=None):
+            mgr = RazerChromaManager()
+        pkts = []
+        class MockHid:
+            def HidD_SetFeature(self, h, cb, l):
+                if h == 0xBEEF:
+                    pkts.append(bytes(cb))
+                return 1
+        try:
+            mgr.hid = MockHid()
+            dev = RazerDevice("Razer Viper", "mouse", "mock://viper", 0x0078, 0xBEEF)
+            dev.led_id = 0x04
+            dev.has_scroll_wheel = False
+            mgr.devices = [dev]
+            mgr.device_count = 1
+            self.assertIn("is_melodic", mgr._pending_mouse_beats)
+            vis_obj = SimpleNamespace(solid_color_active=False, mode=MODE_ALBUM_ART, engine_name="colors3.0")
+            mgr.set_colors((255, 220, 0), (255, 220, 0), strobe_cut=True, audio_state={"is_melodic": True}, visualizer=vis_obj)
+            time.sleep(0.03)
+            self.assertTrue(any(p[7] == 0x0F and p[8] == 0x03 and (p[14], p[15], p[16]) == (255, 220, 0) for p in pkts))
+        finally:
+            mgr.devices = []
+            mgr.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
